@@ -155,3 +155,10 @@ vite.config.ts.timestamp-*
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+
+# 一時作業領域（運用ルール README.md のみ Git 管理）
+docs/artifacts/*
+!docs/artifacts/README.md
+
+# 開発・テスト用の一時ワークスペース出力
+.tmp-workspace/
