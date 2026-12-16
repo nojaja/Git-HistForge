@@ -1,0 +1,41 @@
+# Git-HistForge パッケージング定義（細部は Phase 5 で確定）
+appId: app.githistforge.desktop
+productName: Git-HistForge
+copyright: Copyright © Git-HistForge contributors
+directories:
+  output: release/${version}
+  buildResources: build
+files:
+  - out/**
+  - package.json
+  - '!docs/**'
+  - '!tests/**'
+  - '!src/**'
+  - '!**/*.map'
+asar: true
+npmRebuild: false
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: portable
+      arch: [x64]
+  artifactName: ${productName}-${version}-${arch}.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  artifactName: ${productName}-Setup-${version}-${arch}.${ext}
+
+portable:
+  artifactName: ${productName}-Portable-${version}-${arch}.${ext}
+
+# Linux はパッケージ定義のみ（実機検証は対象外: docs/overview.md Non-Goals）
+linux:
+  target:
+    - target: AppImage
+      arch: [x64]
+  category: Development
+  artifactName: ${productName}-${version}-${arch}.${ext}

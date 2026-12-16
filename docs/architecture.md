@@ -74,6 +74,78 @@ flowchart TB
 
 - `session.json`: 状態遷移・レシピ更新時に一時ファイル（`session.json.tmp`）へ書き出してからアトミックリネームで置換し、強制終了時のファイル破損を防ぐ。
 - `commit-map.jsonl` / `execution-log.jsonl`: 1行1JSONの追記専用（Append-Only）。再開時は末尾まで読み込んで最新のマップ状態を復元する（破損した最終不完全行があれば切り捨てて安全復旧）。
+- `session.json` はワークスペース内のパスを相対名（`repoDirName`）のみで保持し、ワークスペースフォルダを移動しても再開できるようにする。
+- 認証情報を含む値は保存しない。入力URIに userinfo（`https://user:token@host` 形式）が含まれる場合は取り込み前に入力エラーとする。検証タスクの `env` の値は `session.json` には保存するが、`execution-log.jsonl` にはキー名のみを記録する。
+
+### 3.1 永続化ファイルスキーマ
+
+型定義の実体は `src/shared/types/` に置き、本節と常に一致させる。
+
+```ts
+type Sha = string;          // 40桁16進（SHA-1）。SHA-256 リポジトリは初版非対応（取り込み時に警告）
+type IsoDateTime = string;  // アプリが記録する時刻（ISO 8601）
+type GitRawDate = string;   // コミットオブジェクトの生形式 "1700000000 +0900"
+
+type SessionState = 'INITIALIZING' | 'PLANNING' | 'REPLAYING' | 'VERIFYING'
+  | 'PAUSED_CONFLICT' | 'PAUSED_VERIFY_FAILED' | 'PAUSED_USER'
+  | 'FINALIZING' | 'COMPLETED' | 'ABORTED' | 'FAILED';
+```
+
+#### `session.json`（`SessionFile`, `schemaVersion: 1`）
+
+| フィールド | 型 | 説明 |
+|---|---|---|
+| `schemaVersion` | `1` | スキーマ版数（将来のマイグレーション判定用） |
+| `appVersion` | string | 最終書き込み時のアプリ版数 |
+| `sessionId` | string | UUID |
+| `createdAt` / `updatedAt` / `stateChangedAt` | IsoDateTime | 作成・更新・状態変更時刻 |
+| `state` | SessionState | 現在状態 |
+| `source` | `SourceInfo` | 入力URI（`uriKind: 'https' \| 'ssh' \| 'local'`）、`objectFormat`、`defaultBranch`、取り込み時刻、git版数、取り込み時点の参照スナップショット（`heads` / `tags`） |
+| `workspace` | `{ repoDirName }` | 出力リポジトリのフォルダ名 |
+| `recipe` | `RewriteRecipe` | `revision`、`selectedBranches`、`replaceRules`、`deleteRules`、`emptyCommitPolicy: 'drop' \| 'keep'`、`binaryExtensionDenylist`、`squashes`、`commitEdits`（元SHA→上書き値）、`applyMessageRulesToTagMessage`、`rewriteCommitHashesInMessages`（既定 `true`） |
+| `verification` | `VerificationConfig` | `mode`、`manualSelection`、`tasks`、`cleanMode: 'fd' \| 'fdx'`（既定 `'fd'`）、`postSuccessCleanup` |
+| `replay` | `ReplayProgress \| null` | `recipeRevision`（開始時固定）、`totalCommits`、`confirmedCount`、開始・終了時刻、`current`（処理中コミット文脈: `origSha`, `replayIndex`, `phase: 'building' \| 'committed' \| 'verifying'`, `newSha`, `expectedHead`, `squashGroup`, `verifyAttempt`）、`pause`（`reason: 'conflict' \| 'verify_failed' \| 'user'` の判別ユニオン） |
+| `result` | `CompletionSummary \| null` | 完了時のみ。前後コミット数・ドロップ数・統合数・手動修正数・非マージ化数・付け替えタグ数・検証実行/スキップ数、`firstChangedCommits`、`refMap`（`{ ref, from, to }[]`）、`purgeVerified`、`remoteVerifiedEmpty` |
+| `lastError` | `SessionError \| null` | `code`, `message`, `stderr?`, `at` |
+
+#### `commit-map.jsonl`（`CommitMapRecord`, 1行1件）
+
+検証成功・検証スキップ・ドロップ・Squashグループ確定など、**コミットが確定した時点**で追記する。Squashグループは最終コミット確定時に構成コミット分をまとめて追記する。
+
+| フィールド | 型 | 説明 |
+|---|---|---|
+| `v` | `1` | レコード版数 |
+| `seq` | number | 追記連番 |
+| `replayIndex` | number | リプレイ順番号（1始まり） |
+| `origSha` | Sha | 元コミット |
+| `newSha` | `Sha \| null` | 新コミット。ドロップ時は直近の有効祖先、有効祖先なしのドロップは `null` |
+| `newTreeSha` | `Sha \| null` | 新コミットのツリー（手動差分の計算に使用） |
+| `newParents` | Sha[] | 縮退除去後の新親リスト |
+| `outcome` | `'reused' \| 'rewritten' \| 'dropped_empty' \| 'squashed_into_next' \| 'squash_result'` | 確定種別（`reused` = 元SHAと同一） |
+| `changes` | object | `deletions`, `paths`, `content`, `metadata`, `parents`, `degenerateParentsTrimmed` の各 boolean |
+| `manuallyModified` | boolean | 手動差分を持つ（後続への波及判定に使用） |
+| `conflictResolved` | boolean | コンフリクト解消を経て確定した |
+| `verification` | `'not_target' \| 'no_tasks' \| 'passed' \| 'skipped_by_user'` | 検証結果 |
+| `verifyAttempts` | number | 検証試行回数 |
+| `recipeRevision` | number | 適用したレシピ版数 |
+| `at` | IsoDateTime | 確定時刻 |
+
+#### `execution-log.jsonl`（`ExecutionLogRecord`, 1行1件）
+
+共通フィールド `v: 1`, `seq`, `at`, `origSha?` に、`kind` による判別ユニオンを加える。
+
+| `kind` | 主なフィールド | 用途 |
+|---|---|---|
+| `state` | `from`, `to`, `note?` | 状態遷移 |
+| `git_start` | `runId`, `args`, `cwd` | ユーザーに意味のある git 操作（clone/fetch/checkout/gc 等）。内部の参照系コマンドは記録しない |
+| `task_start` | `runId`, `taskId`, `taskName`, `attempt`, `command`, `cwd`, `shell`, `envKeys` | 検証タスク開始（環境変数は**キー名のみ**） |
+| `output` | `runId`, `stream: 'stdout' \| 'stderr'`, `text` | 出力（UTF-8 デコード、行単位でまとめる） |
+| `run_end` | `runId`, `exitCode`, `signal`, `timedOut`, `killedByUser`, `durationMs` | git 操作・タスクの終了 |
+| `app` | `level: 'info' \| 'warn' \| 'error'`, `message`, `data?` | アプリの警告・エラー（ハッシュ解決不能、非マージ化等） |
+
+### 3.2 アプリ単位の保存データ
+
+- `app.getPath('userData')/recent-workspaces.json`: 最近開いたワークスペースの絶対パス・最終状態・進捗・最終オープン時刻の一覧（最大20件）。認証情報や編集レシピは保存しない。
 
 ## 4. レイヤー責務
 
@@ -86,7 +158,7 @@ flowchart TB
   - `VerificationService`: リポジトリ内/外タスクの実行、環境変数注入、タイムアウト・プロセスツリー強制終了。
 - **Main - Domain (`src/main/domain/`)**: 純粋関数群（文字列/正規表現置換、globマッチング、DAGトポロジカルソート、Squash検証、状態マシン）。Electron API非依存でユニットテスト可能とする。
 - **Main - Infrastructure (`src/main/infra/`)**:
-  - `GitCli`: `git` コマンドのラッパー（UTF-8固定、`core.quotepath=false`、引数配列渡しによるシェルインジェクション防止）。
+  - `GitCli`: `git` コマンドのラッパー（UTF-8固定、`core.quotepath=false`、引数配列渡しによるシェルインジェクション防止）。大量のオブジェクト読み出しは常駐 `git cat-file --batch` プロセスで行い、プロセス起動回数を抑える。
   - `ProcessTreeKiller`: Windows（`taskkill /T /F`）およびPOSIX（プロセスグループ `-pid` への `SIGTERM`/`SIGKILL`）を抽象化した子プロセスツリー終了機構。
   - `ExternalLauncher`: 作業リポジトリまたは対象フォルダをOS既定ファイラー／外部エディタで開く機能。
 
@@ -127,4 +199,12 @@ git-histforge/
 - **パス処理**: Git内部パス（ツリー・glob・置換ルール）は常にPOSIX形式（`/` 区切り）へ正規化し、OSローカルファイルシステム操作のみ `node:path` を使用する。
 - **文字コード・改行**: `git` 実行時は `LC_ALL=C`（またはUTF-8ロケール）と `-c core.quotepath=false` を付与し、日本語ファイル名のエスケープやメッセージ文字化けを防ぐ。本文置換時は元ファイルの改行コード（LF / CRLF）を極力維持する。
 - **コマンド実行シェル**: 検証タスク実行時、Windowsでは設定可能シェル（既定 `cmd.exe` / PowerShell / Git Bash選択可）、Linuxでは `/bin/sh -c`（または設定シェル）を使用する。
+
+## 7. Git 実行環境の要件と既定設定
+
+- **必須バージョン**: `git` 2.38 以上（`git merge-tree --write-tree` による作業ツリー非依存の3-way合成に必要）。起動時とワークスペース作成前に `git --version` で判定し、未導入・バージョン不足の場合は次工程へ進ませない。
+- **全 git 実行に共通で付与する環境**: `GIT_TERMINAL_PROMPT=0`（認証プロンプトによるハング防止。GCM 等のGUI認証は従来どおり動作）、`GIT_OPTIONAL_LOCKS=0`（入力リポジトリの index 更新など読み取り時の書き込みを防止）、`-c core.quotepath=false`。
+- **出力リポジトリの初期設定**（`git init` 直後にローカル設定として書き込み、system / global 設定を上書きする）: `core.autocrlf=false`, `core.safecrlf=false`, `core.longpaths=true`（Windows）, `gc.auto=0`（リプレイ中の自動 gc 抑止）, `advice.detachedHead=false`。最終化で `gc.auto` 設定は削除する。
+- **ソースミラーからのオブジェクト取り込み**: `git fetch <.source-mirror の絶対パス> +refs/*:refs/histforge/orig/*` を用い、`remote` 設定は作成しない。最終化時の除去手順は `docs/domain.md` 3.5節に従う。
+- **オブジェクト書き込み**: blob は `git hash-object -w --stdin`、tree は `git mktree`、commit / tag は生オブジェクトを `git hash-object -t <type> -w --stdin` で書き込み、メタデータをバイト単位で保持する。
 - **プロセス終了**: タイムアウト・ユーザー中断時に孫プロセス（`npm` 配下のテストランナー等）が残留しないよう、`ProcessTreeKiller` を通じてツリーごと終了させる。

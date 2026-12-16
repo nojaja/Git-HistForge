@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023"],
+    "types": ["node"]
+  },
+  "include": [
+    "electron.vite.config.ts",
+    "vitest.config.ts",
+    "src/main/**/*.ts",
+    "src/preload/**/*.ts",
+    "src/shared/**/*.ts",
+    "tests/helpers/**/*.ts",
+    "tests/unit/main/**/*.ts",
+    "tests/unit/preload/**/*.ts",
+    "tests/unit/shared/**/*.ts",
+    "tests/integration/**/*.ts"
+  ],
+  "exclude": ["docs/**", "out/**", "release/**", "node_modules/**"]
+}

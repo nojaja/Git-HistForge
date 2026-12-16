@@ -29,8 +29,8 @@ Git-HistForge clones a target repository into a local workspace, lets you plan h
 
 ## Prerequisites
 
-- Node.js (LTS)
-- `git` CLI installed and available on `PATH`
+- Node.js 22.12 or later (LTS)
+- `git` CLI **2.38 or later** installed and available on `PATH`
 - Existing OS/Git authentication setup (SSH Agent, Git Credential Manager, etc.) for private remote repositories
 
 ## Quick Start
@@ -42,10 +42,19 @@ npm install
 # Run in development mode
 npm run dev
 
-# Run tests
+# Type check (main / preload / renderer)
+npm run typecheck
+
+# Lint
+npm run lint
+
+# Run unit + integration tests (integration tests use the real git CLI)
 npm test
 
-# Build distributable packages
+# Bundle the app only (no installer)
+npm run build:app
+
+# Build distributable packages (typecheck + bundle + electron-builder)
 npm run build
 ```
 

@@ -29,8 +29,8 @@ Gitリポジトリの過去履歴を安全に整理・文字列置換・不要�
 
 ## 動作前提
 
-- Node.js（LTS）
-- ローカル環境に `git` CLI が導入され、`PATH` が通っていること
+- Node.js 22.12 以上（LTS）
+- ローカル環境に `git` CLI **2.38 以上**が導入され、`PATH` が通っていること
 - Privateリポジトリを扱う場合は、OS／Git側の既存認証機構（SSH Agent、Git Credential Manager 等）が設定済みであること
 
 ## クイックスタート
@@ -42,10 +42,19 @@ npm install
 # 開発モード起動
 npm run dev
 
-# テスト実行
+# 型チェック（main / preload / renderer）
+npm run typecheck
+
+# Lint
+npm run lint
+
+# ユニット＋結合テスト実行（結合テストは実 git CLI を使用）
 npm test
 
-# 配布パッケージのビルド
+# アプリのバンドルのみ（インストーラ生成なし）
+npm run build:app
+
+# 配布パッケージのビルド（型チェック＋バンドル＋electron-builder）
 npm run build
 ```
 

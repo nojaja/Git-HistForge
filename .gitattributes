@@ -1,0 +1,6 @@
+# リポジトリ内のテキストは LF で統一する（テスト用の CRLF / 非UTF-8 フィクスチャはテストコード内で生成する）
+* text=auto eol=lf
+
+*.png binary
+*.ico binary
+*.icns binary

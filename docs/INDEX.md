@@ -16,6 +16,7 @@
 
 - [adr/0001-initial-tech-stack.md](adr/0001-initial-tech-stack.md) — Electron + Vue 3 + `git` CLI + JSON/JSONL永続化を採用した技術選定判断
 - [adr/0002-dag-replay-engine.md](adr/0002-dag-replay-engine.md) — 一括フィルタではなくトポロジカル順1コミット逐次リプレイエンジンを採用した設計判断
+- [adr/0003-rewrite-rules-from-filter-repo-analysis.md](adr/0003-rewrite-rules-from-filter-repo-analysis.md) — git-filter-repo の分析に基づく縮退マージ・空コミット剪定・旧ハッシュ書き換え・旧オブジェクト除去等の規則の採否判断
 
 ### 機能仕様書 (`specs/`)
 
@@ -27,7 +28,9 @@
 
 ## 2. 参考資料（非正本 / Git管理）
 
-- `reference/` — PoC・プロトタイプ・技術検証メモの配置領域（現在該当ファイルなし）。本番仕様の正本として扱ってはならない。
+- `reference/` — PoC・プロトタイプ・技術検証メモの配置領域。本番仕様の正本として扱ってはならない。Lint・型チェック・テスト・パッケージングの対象から除外する。
+  - [reference/git-filter-repo-analysis.md](reference/git-filter-repo-analysis.md) — 類似ツール git-filter-repo の処理方式・境界条件の分析メモ
+  - `reference/git-filter-repo/` — 上記分析に用いた git-filter-repo のローカル clone（第三者ソース。`.gitignore` により Git 管理対象外）
 
 ## 3. 一時作業領域（Git非管理）
 

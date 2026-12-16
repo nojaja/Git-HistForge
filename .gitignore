@@ -162,3 +162,9 @@ docs/artifacts/*
 
 # 開発・テスト用の一時ワークスペース出力
 .tmp-workspace/
+# 参考資料として配置した第三者リポジトリの clone（分析メモのみ Git 管理）
+docs/reference/*
+
+# electron-vite / electron-builder 出力
+out/
+release/
