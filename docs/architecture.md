@@ -146,17 +146,19 @@ type SessionState = 'INITIALIZING' | 'PLANNING' | 'REPLAYING' | 'VERIFYING'
 ### 3.2 アプリ単位の保存データ
 
 - `app.getPath('userData')/recent-workspaces.json`: 最近開いたワークスペースの絶対パス・最終状態・進捗・最終オープン時刻の一覧（最大20件）。認証情報や編集レシピは保存しない。
+- `app.getPath('userData')/ui-preferences.json`: 履歴グラフの列の表示有無・列幅、履歴比較の表示モード（行揃え / 独立）などの表示設定。ワークスペースには依存しない。
 
 ## 4. レイヤー責務
 
-- **Renderer (`src/renderer/`)**: 画面表示、ルール編集フォーム、DAGコミット一覧（仮想スクロール＋レーンSVG描画）、ログストリーミング表示。ファイルシステムや `child_process` には直接アクセスしない。
+- **Renderer (`src/renderer/`)**: 画面表示、ルール編集フォーム、履歴グラフ・履歴比較（仮想スクロール＋行単位のレーンSVG描画、`docs/specs/gui-views.md` 2.5節）、読み取り専用の差分表示、ログストリーミング表示。ファイルシステムや `child_process` には直接アクセスしない。レーンの計算は行わず、Main から受け取ったレイアウト結果を描画する。
 - **Preload (`src/preload/`)**: `contextIsolation: true`, `nodeIntegration: false` のもと、型安全なIPC APIのみを `window.histforge` として公開する。
 - **Main - Application Service (`src/main/services/`)**:
   - `WorkspaceService`: ワークスペース初期化、`.source-mirror` 作成、`session.json` 読み書き。
-  - `PlanService`: DAG解析、ルール適用影響範囲のドライラン集計、Squash制約検証。
+  - `PlanService`: DAG解析、ルール適用影響範囲のドライラン集計、Squash制約検証、予測グラフ（`docs/domain.md` 6.3）の構築。
+  - `HistoryService`: 履歴グラフ・履歴比較の表示データ（行・参照ラベル・レイアウト・左右の対応関係・差分バッジ）の生成、コミット詳細・変更ファイル一覧・読み取り専用差分の取得。編集元はソースミラー、編集後は出力リポジトリと `commit-map.jsonl` から読み出す（旧オブジェクト除去後も元側はソースミラーから取得できる）。
   - `ReplayService`: トポロジカル順の逐次リプレイ、一時停止・再開・リトライ・スキップ制御。
   - `VerificationService`: リポジトリ内/外タスクの実行、環境変数注入、タイムアウト・プロセスツリー強制終了。
-- **Main - Domain (`src/main/domain/`)**: 純粋関数群（文字列/正規表現置換、globマッチング、DAGトポロジカルソート、Squash検証、状態マシン）。Electron API非依存でユニットテスト可能とする。
+- **Main - Domain (`src/main/domain/`)**: 純粋関数群（文字列/正規表現置換、globマッチング、DAGトポロジカルソート、Squash検証、状態マシン、履歴グラフのレーン割り当てと比較の行揃え）。Electron API非依存でユニットテスト可能とする。
 - **Main - Infrastructure (`src/main/infra/`)**:
   - `GitCli`: `git` コマンドのラッパー（UTF-8固定、`core.quotepath=false`、引数配列渡しによるシェルインジェクション防止）。大量のオブジェクト読み出しは常駐 `git cat-file --batch` プロセスで行い、プロセス起動回数を抑える。
   - `ProcessTreeKiller`: Windows（`taskkill /T /F`）およびPOSIX（プロセスグループ `-pid` への `SIGTERM`/`SIGKILL`）を抽象化した子プロセスツリー終了機構。
@@ -187,7 +189,7 @@ git-histforge/
 │       ├── App.vue
 │       ├── stores/             # Piniaストア
 │       ├── views/              # Start / Plan / Replay / Complete 各画面
-│       └── components/         # DAGグラフ・ルール編集・ログビューア等
+│       └── components/         # 履歴グラフ・履歴比較・差分ビューア・ルール編集・ログビューア等
 ├── tests/
 │   ├── unit/                   # domain層のユニットテスト
 │   └── integration/            # 実git一時リポジトリを使ったリプレイ結合テスト
@@ -208,3 +210,17 @@ git-histforge/
 - **ソースミラーからのオブジェクト取り込み**: `git fetch <.source-mirror の絶対パス> +refs/*:refs/histforge/orig/*` を用い、`remote` 設定は作成しない。最終化時の除去手順は `docs/domain.md` 3.5節に従う。
 - **オブジェクト書き込み**: blob は `git hash-object -w --stdin`、tree は `git mktree`、commit / tag は生オブジェクトを `git hash-object -t <type> -w --stdin` で書き込み、メタデータをバイト単位で保持する。
 - **プロセス終了**: タイムアウト・ユーザー中断時に孫プロセス（`npm` 配下のテストランナー等）が残留しないよう、`ProcessTreeKiller` を通じてツリーごと終了させる。
+
+## 8. 履歴グラフ表示の処理方式
+
+- **データ取得**: 1回の `git rev-list --parents` 相当（またはリプレイ計画の DAG 解析結果）でコミットと親を取得し、件名・Author・日時は常駐 `git cat-file --batch` でまとめて読み出す。参照ラベルはスナップショット（編集元）または `git for-each-ref`（編集後）から付与する。表示用の取得は読み取り専用で行い、入力リポジトリ・ソースミラーを変更しない。
+- **レイアウト計算**: Main プロセスで全行分を一括計算し（`docs/domain.md` 第6節）、結果をキャッシュする。数千〜数万行でも UI スレッドを止めないよう、Renderer 側では計算しない。必要に応じて worker_threads へ移す。
+- **IPC 転送**: 行データ（コミット情報・レイアウト）は範囲指定（開始行・件数）で取得できる API とし、Renderer は表示範囲＋前後の余裕分だけを要求する。全件の一括転送は行わない。
+- **描画**: 固定行高の仮想スクロールで、表示範囲の行だけを行単位の SVG として描く。左右の比較表示は同じ行高とし、行揃えモードでは縦スクロールを同期する。
+- **差分取得**:
+  - 同一リポジトリ内の比較（コミット詳細・2コミット比較）: 変更ファイル一覧は `git diff-tree -r -z --name-status --find-renames` と `--numstat` を突き合わせて生成し、本文差分は `git diff` の unified diff を読み取り専用文字列として返す。
+  - 編集元と編集後の対応比較（リポジトリをまたぐ比較）: 完了後は旧オブジェクトが出力リポジトリから除去されている（`docs/domain.md` 3.5節）ため、元側はソースミラー、新側は出力リポジトリから `git ls-tree -r -z` で一覧を取得してパス・モード・blob ID を突き合わせる。本文差分は両 blob を `git cat-file` で読み出して Main プロセスで unified diff を生成する（pure JS の差分ライブラリを使用し、ネイティブ依存を持ち込まない）。**旧オブジェクトを出力リポジトリへ再取り込みしてはならない。**
+  - 巨大ファイル（既定 1 MiB 超）・バイナリは本文差分を返さず、サイズと blob ID の変化のみ返す。
+- **外部ツール連携**: 「外部ツールで開く」は `ExternalLauncher` 経由で `git difftool` または外部エディタを起動する。リポジトリをまたぐ対応比較では、両 blob を OS の一時ディレクトリへ書き出して `git difftool --no-index` で開き、アプリ終了時に一時ファイルを削除する。
+- **既存ツールのコードの扱い**: 類似ツールのソースコード・スタイルシートは流用せず、振る舞いの分析に基づいて独自に実装する（[ADR 0004](adr/0004-history-graph-rendering.md)）。
+
