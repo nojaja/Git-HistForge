@@ -1,5 +1,5 @@
 import type { IsoDateTime, Sha } from './common';
-import type { RewriteRecipe } from './recipe';
+import type { CommitMetadataOverride, RewriteRecipe } from './recipe';
 import type { VerificationConfig } from './verification';
 
 export const SESSION_SCHEMA_VERSION = 1 as const;
@@ -55,6 +55,17 @@ export interface SourceInfo {
 }
 
 /**
+ * 1. 処理名: 手動確定の内容
+ * 2. 処理概要: 作業ツリーから確定したツリーと、やり直し時のメタデータ編集・コンフリクト解消の有無。
+ * 3. 実装理由: 手動確定したコミットの検証中に中断・再起動しても、同じ内容で計画し直せるようにするため。
+ */
+export interface ManualCommitOverride {
+  tree: Sha;
+  edit: CommitMetadataOverride | null;
+  conflictResolved: boolean;
+}
+
+/**
  * 1. 処理名: 現在処理中コミットコンテキスト
  * 2. 処理概要: リプレイ・検証・手動介入中の単一コミットの進行状態を保持する型定義。
  * 3. 実装理由: アプリ中断やクラッシュ後の再開時に処理途中のコミットから安全に復帰するため。
@@ -71,6 +82,8 @@ export interface CurrentCommitContext {
   /** 確定保留中の Squash グループ（元SHA）。 */
   squashGroup: Sha[] | null;
   verifyAttempt: number;
+  /** 手動で確定した内容（なしは null）。 */
+  manual: ManualCommitOverride | null;
 }
 
 export type PauseInfo =
@@ -78,6 +91,8 @@ export type PauseInfo =
       reason: 'conflict';
       kind: 'merge_conflict' | 'path_collision';
       files: string[];
+      /** パス衝突の衝突先と元パス（merge_conflict では空）。 */
+      collisions: { path: string; sources: string[] }[];
       at: IsoDateTime;
     }
   | {

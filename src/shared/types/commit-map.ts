@@ -24,6 +24,8 @@ export interface CommitMapRecord {
   origSha: Sha;
   newSha: Sha | null;
   newTreeSha: Sha | null;
+  /** ルール変換後のツリー（手動差分の判定・合成の base に使う。docs/domain.md 3.4）。 */
+  ruleTreeSha: Sha;
   newParents: Sha[];
   outcome: CommitOutcome;
   changes: {

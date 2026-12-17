@@ -15,6 +15,7 @@ describe('ワークスペースのパス（docs/architecture.md 第3節）', () 
       commitMap: join(root, 'commit-map.jsonl'),
       executionLog: join(root, 'execution-log.jsonl'),
       emptyHooksDir: join(root, 'repo', '.git', 'histforge-empty-hooks'),
+      objectTempDir: join(root, 'repo', '.git', 'histforge-tmp'),
     });
   });
 

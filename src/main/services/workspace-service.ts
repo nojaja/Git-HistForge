@@ -6,12 +6,7 @@ import { createDefaultRecipe, createDefaultVerificationConfig } from '../domain/
 import { parseSessionFile, SessionFormatError } from '../domain/session-file';
 import { recoverStateOnOpen } from '../domain/session-state';
 import { inferRepoName, parseSourceUri } from '../domain/source-uri';
-import {
-  EMPTY_HOOKS_RELATIVE,
-  folderNameProblem,
-  type WorkspaceLayout,
-  workspaceLayout,
-} from '../domain/workspace-layout';
+import { folderNameProblem, type WorkspaceLayout, workspaceLayout } from '../domain/workspace-layout';
 import { ExecutionLogger } from '../infra/execution-logger';
 import { GitAbortedError, type GitCli, GitCommandError } from '../infra/git-cli';
 import { JsonFileError, readJsonFile } from '../infra/json-file';
@@ -23,6 +18,7 @@ import {
   readRefsSnapshot,
   readWorkingTreeStatus,
 } from '../infra/mirror-repo';
+import { initOutputRepository, OutputRepo } from '../infra/output-repo';
 import type { RecentWorkspaces } from '../infra/recent-workspaces';
 import { SessionStore } from './session-store';
 
@@ -137,16 +133,6 @@ export interface WorkspaceServiceDeps {
   now: () => Date;
   newId: () => string;
 }
-
-/** 出力リポジトリへ書き込むローカル設定（docs/architecture.md 第7節）。 */
-const OUTPUT_REPO_CONFIG: ReadonlyArray<readonly [string, string]> = Object.freeze([
-  ['core.autocrlf', 'false'],
-  ['core.safecrlf', 'false'],
-  ['core.longpaths', 'true'],
-  ['gc.auto', '0'],
-  ['advice.detachedHead', 'false'],
-  ['core.hooksPath', EMPTY_HOOKS_RELATIVE],
-]);
 
 /**
  * 1. 処理名: 空ディレクトリの確保
@@ -399,13 +385,8 @@ export class WorkspaceService {
    * @param branch 初期ブランチ名
    */
   private async initOutputRepo(layout: WorkspaceLayout, branch: string): Promise<void> {
-    const { git } = this.deps;
-    await git.run(['init', '-q', '-b', branch, '--', layout.outputRepo], { cwd: layout.root });
-    for (const [key, value] of OUTPUT_REPO_CONFIG) {
-      await git.run(['config', '--local', key, value], { cwd: layout.outputRepo });
-    }
-    await mkdir(layout.emptyHooksDir, { recursive: true });
-    if ((await git.runText(['remote'], { cwd: layout.outputRepo })).trim() !== '') {
+    await initOutputRepository(this.deps.git, layout, branch);
+    if ((await new OutputRepo(this.deps.git, layout.outputRepo).remotes()).length > 0) {
       throw new WorkspaceError('REMOTE_NOT_EMPTY', '出力リポジトリにリモートが設定されています');
     }
   }

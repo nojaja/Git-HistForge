@@ -98,8 +98,11 @@
 | `replay_start` | なし | リプレイを開始してすぐ戻る（第5.2節） |
 | `replay_wait` | `until: 'paused' \| 'finished' \| 'any_change'`, `timeoutMs` | 指定の状態になるかタイムアウトまで待ち、その時点の状態を返す。`finished` は `READY_TO_FINALIZE`・`COMPLETED`・`ABORTED`・`FAILED` のいずれか。`timeoutMs` の上限は 300000 |
 | `replay_pause` | なし | 一時停止（実行中タスクは強制終了） |
-| `replay_resume` | なし | `PAUSED_CONFLICT` / `PAUSED_USER` からの続行。作業ツリーの手動修正を取り込んで確定する |
-| `replay_retry_verification` | なし | `PAUSED_VERIFY_FAILED` で、手動修正を反映して再コミット・再検証する |
+| `replay_resume` | `force?` | `PAUSED_CONFLICT` / `PAUSED_USER` からの続行。`PAUSED_CONFLICT` では作業ツリーの手動修正を取り込んで確定する。コンフリクトマーカーが残る場合は `CONFLICT_UNRESOLVED`（`force: true` で強制確定）。パス衝突の候補ファイルが残る場合は `force` でも拒否する |
+| `replay_retry_verification` | `files?`, `edit?` | `PAUSED_VERIFY_FAILED` で、手動修正を反映して再コミット・再検証する。`files` で取り込むファイルを限定でき（省略時はすべて）、`edit` でメッセージ・日時などのメタデータを同時に編集できる。取り込まなかった変更は破棄される |
+| `replay_rerun_verification` | なし | `PAUSED_VERIFY_FAILED` で、コミットを作り直さず作業ツリーを当該断面へ戻して検証だけを再実行する |
+| `replay_recover_head` | なし | 一時停止中に HEAD が当該コミットからずれた場合（`HEAD_MISMATCH`）、当該コミット断面へ戻す |
+| `replay_reset_to_planning` | `confirm` | `ABORTED` / `FAILED` から出力リポジトリを作り直して `PLANNING` へ戻す（`confirm: true` 必須） |
 | `replay_skip_verification` | `confirm` | 検証を飛ばして続行する（明示操作のため `confirm: true` 必須） |
 | `replay_abort` | `confirm` | セッションを中止して `ABORTED` へ遷移する（`confirm: true` 必須）。実行中に呼んだ場合は、GUI と同様に実行中タスクを終了して `PAUSED_USER` を経由する |
 | `pause_get_details` | なし | 一時停止中の詳細: 停止理由、対象コミット、作業ツリーの絶対パス、コンフリクトファイル・変更ファイル一覧、失敗タスクのログ末尾 |
@@ -138,7 +141,7 @@
 
 ### 5.3 確認フラグ
 
-取り消せない操作と任意のコマンドを登録する操作（`verification_set`・`replay_skip_verification`・`replay_abort`・`session_finalize`）は、引数 `confirm: true` が無ければ何もせず `CONFIRMATION_REQUIRED` を返す。エラーには操作の影響（例: 「旧オブジェクトを除去します。この操作は取り消せません」）を含める。GUI 側の確認ダイアログは表示しない。
+取り消せない操作と任意のコマンドを登録する操作（`verification_set`・`replay_skip_verification`・`replay_abort`・`replay_reset_to_planning`・`session_finalize`）は、引数 `confirm: true` が無ければ何もせず `CONFIRMATION_REQUIRED` を返す。エラーには操作の影響（例: 「旧オブジェクトを除去します。この操作は取り消せません」）を含める。GUI 側の確認ダイアログは表示しない。
 
 ## 6. 手動修正の流れ（エージェントによる修正）
 
@@ -162,6 +165,12 @@
 | `BUSY` | 長時間処理の実行中で受け付けられない |
 | `GIT_UNSUPPORTED` | git が未検出、またはバージョン不足 |
 | `NOT_FOUND` | 指定したワークスペース・コミット・パスが存在しない |
+| `INVALID_RECIPE` | 編集レシピがバリデーションを通らないためリプレイを開始できない |
+| `PLAN_BLOCKED` | ドライランにエラー重大度の警告があるためリプレイを開始できない |
+| `SCRIPT_NOT_FOUND` | 外部スクリプト指定の検証タスクのスクリプトが存在しない |
+| `REMOTE_NOT_EMPTY` | 出力リポジトリに remote が登録されている |
+| `HEAD_MISMATCH` | 一時停止中の出力リポジトリの HEAD が当該コミット断面と一致しない |
+| `CONFLICT_UNRESOLVED` | コンフリクトマーカーまたはパス衝突の候補ファイルが残っている |
 | `INTERNAL_ERROR` | 想定外のエラー（詳細は実行ログを参照） |
 
 ## 8. 記録
@@ -185,7 +194,7 @@
 - [ ] MCP が無効のときはポートを待ち受けない。
 - [ ] トークンなし・不一致のリクエストは 401、許可されない `Host` / `Origin` のリクエストは 403 で拒否される。
 - [ ] 設定したポートが使用中の場合、別ポートへ切り替えずに GUI にエラーを表示する。
-- [ ] `confirm: true` なしの `session_finalize`・`replay_abort`・`replay_skip_verification`・`verification_set` は `CONFIRMATION_REQUIRED` を返し、状態が変わらない。
+- [ ] `confirm: true` なしの `session_finalize`・`replay_abort`・`replay_reset_to_planning`・`replay_skip_verification`・`verification_set` は `CONFIRMATION_REQUIRED` を返し、状態が変わらない。
 - [ ] `REPLAYING` 中のレシピ変更は `INVALID_STATE` を返す。
 - [ ] userinfo を含む URI での `workspace_create` は拒否され、ワークスペースは作成されない。
 - [ ] push・remote 設定・任意 git コマンドを行うツールがツール一覧に存在しない。

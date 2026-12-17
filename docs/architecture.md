@@ -107,9 +107,9 @@ type SessionState = 'INITIALIZING' | 'PLANNING' | 'REPLAYING' | 'VERIFYING'
 | `state` | SessionState | 現在状態 |
 | `source` | `SourceInfo` | 入力URI（`uriKind: 'https' \| 'ssh' \| 'local'`）、`objectFormat`、`defaultBranch`、取り込み時刻、git版数、取り込み時点の参照スナップショット（`heads` / `tags`） |
 | `workspace` | `{ repoDirName }` | 出力リポジトリのフォルダ名 |
-| `recipe` | `RewriteRecipe` | `revision`、`selectedBranches`、`replaceRules`、`deleteRules`、`emptyCommitPolicy: 'drop' \| 'keep'`、`binaryExtensionDenylist`、`squashes`、`commitEdits`（元SHA→上書き値）、`applyMessageRulesToTagMessage`、`rewriteCommitHashesInMessages`（既定 `true`） |
+| `recipe` | `RewriteRecipe` | `revision`、`selectedBranches`、`replaceRules`、`deleteRules`、`emptyCommitPolicy: 'drop' \| 'keep'`、`binaryExtensionDenylist`、`squashes`、`commitEdits`（元SHA→上書き値）、`applyMessageRulesToTagMessage`（既定 `true`）、`rewriteCommitHashesInMessages`（既定 `true`） |
 | `verification` | `VerificationConfig` | `mode`、`manualSelection`、`tasks`、`cleanMode: 'fd' \| 'fdx'`（既定 `'fd'`）、`postSuccessCleanup` |
-| `replay` | `ReplayProgress \| null` | `recipeRevision`（開始時固定）、`totalCommits`、`confirmedCount`、開始・終了時刻、`current`（処理中コミット文脈: `origSha`, `replayIndex`, `phase: 'building' \| 'committed' \| 'verifying'`, `newSha`, `expectedHead`, `squashGroup`, `verifyAttempt`）、`pause`（`reason: 'conflict' \| 'verify_failed' \| 'user'` の判別ユニオン） |
+| `replay` | `ReplayProgress \| null` | `recipeRevision`（開始時固定）、`totalCommits`、`confirmedCount`、開始・終了時刻、`current`（処理中コミット文脈: `origSha`, `replayIndex`, `phase: 'building' \| 'committed' \| 'verifying'`, `newSha`, `expectedHead`, `squashGroup`, `verifyAttempt`, `manual`（手動修正の `{ tree, edit, conflictResolved }` または `null`））、`pause`（`reason: 'conflict' \| 'verify_failed' \| 'user'` の判別ユニオン。`conflict` はパス衝突の内訳 `collisions` を持つ） |
 | `result` | `CompletionSummary \| null` | 完了時のみ。前後コミット数・ドロップ数・統合数・手動修正数・非マージ化数・付け替えタグ数・検証実行/スキップ数、`firstChangedCommits`、`refMap`（`{ ref, from, to }[]`）、`purgeVerified`、`remoteVerifiedEmpty` |
 | `lastError` | `SessionError \| null` | `code`, `message`, `stderr?`, `stage?: 'initializing' \| 'finalizing'`（`FAILED` へ遷移した段階）, `at` |
 
@@ -125,6 +125,7 @@ type SessionState = 'INITIALIZING' | 'PLANNING' | 'REPLAYING' | 'VERIFYING'
 | `origSha` | Sha | 元コミット |
 | `newSha` | `Sha \| null` | 新コミット。ドロップ時は直近の有効祖先、有効祖先なしのドロップは `null` |
 | `newTreeSha` | `Sha \| null` | 新コミットのツリー（手動差分の計算に使用） |
+| `ruleTreeSha` | Sha | ルール変換だけで得られるツリー。`newTreeSha` と異なれば手動差分を持つ（3-way合成の base に使用） |
 | `newParents` | Sha[] | 縮退除去後の新親リスト |
 | `outcome` | `'reused' \| 'rewritten' \| 'dropped_empty' \| 'squashed_into_next' \| 'squash_result'` | 確定種別（`reused` = 元SHAと同一） |
 | `changes` | object | `deletions`, `paths`, `content`, `metadata`, `parents`, `degenerateParentsTrimmed` の各 boolean |
@@ -151,7 +152,7 @@ type SessionState = 'INITIALIZING' | 'PLANNING' | 'REPLAYING' | 'VERIFYING'
 
 ### 3.2 アプリ単位の保存データ
 
-- `app.getPath('userData')/recent-workspaces.json`: 最近開いたワークスペースの絶対パス・最終状態・進捗・最終オープン時刻の一覧（最大20件）。認証情報や編集レシピは保存しない。
+- `app.getPath('userData')/recent-workspaces.json`: 最近開いたワークスペースの絶対パス・最終状態・進捗・最終オープン時刻の一覧（最大20件）。認証情報や編集レシピは保存しない。ファイルが破損している場合は自動で初期化せず、エラーとして通知する。
 - `app.getPath('userData')/ui-preferences.json`: 履歴グラフの列の表示有無・列幅、履歴比較の表示モード（行揃え / 独立）などの表示設定。ワークスペースには依存しない。
 - `app.getPath('userData')/mcp-settings.json`: MCP サーバーの有効／無効、待ち受けポート、アクセストークン（本アプリのローカル API 専用。Git の認証情報ではない）。
 
@@ -215,7 +216,7 @@ git-histforge/
 
 - **必須バージョン**: `git` 2.38 以上（`git merge-tree --write-tree` による作業ツリー非依存の3-way合成に必要）。起動時とワークスペース作成前に `git --version` で判定し、未導入・バージョン不足の場合は次工程へ進ませない。
 - **全 git 実行に共通で付与する環境**: `GIT_TERMINAL_PROMPT=0`（認証プロンプトによるハング防止。GCM 等のGUI認証は従来どおり動作）、`GIT_OPTIONAL_LOCKS=0`（入力リポジトリの index 更新など読み取り時の書き込みを防止）、`GIT_NO_REPLACE_OBJECTS=1`（`refs/replace/*` による履歴の差し替えを無視し、実際のオブジェクトで処理する）、`GIT_LFS_SKIP_SMUDGE=1`（チェックアウト時の LFS 本体ダウンロードを防止）、`-c core.quotepath=false`。
-- **出力リポジトリの初期設定**（`git init` 直後にローカル設定として書き込み、system / global 設定を上書きする）: `core.autocrlf=false`, `core.safecrlf=false`, `core.longpaths=true`（Windows）, `gc.auto=0`（リプレイ中の自動 gc 抑止）, `advice.detachedHead=false`, `core.hooksPath`（空ディレクトリを指定し、global 設定の hook がチェックアウト時に実行されないようにする）。最終化で `gc.auto` 設定は削除する。
+- **出力リポジトリの初期設定**（`git init` 直後にローカル設定として書き込み、system / global 設定を上書きする）: `core.autocrlf=false`, `core.safecrlf=false`, `core.longpaths=true`（Windows）, `gc.auto=0`（リプレイ中の自動 gc 抑止）, `advice.detachedHead=false`, `core.hooksPath`（出力リポジトリの `.git/histforge-empty-hooks`（相対パスで設定）に空ディレクトリを作成して指定し、global 設定の hook がチェックアウト時に実行されないようにする）。最終化で `gc.auto` 設定は削除する。
 - **ソースミラーからのオブジェクト取り込み**: `git fetch <.source-mirror の絶対パス> +refs/*:refs/histforge/orig/*` を用い、`remote` 設定は作成しない。最終化時の除去手順は `docs/domain.md` 3.5節に従う。
 - **オブジェクト書き込み**: blob は `git hash-object -w --stdin`、tree は `git mktree`、commit / tag は生オブジェクトを `git hash-object -t <type> -w --stdin` で書き込み、メタデータをバイト単位で保持する。新しい git は書き込むオブジェクトの形式を検査するため、元履歴に含まれる非標準な形式（タイムゾーン表記等）で拒否された場合に限り `--literally` を付けて再実行し、元のバイト列を保持する。
 - **プロセス終了**: タイムアウト・ユーザー中断時に孫プロセス（`npm` 配下のテストランナー等）が残留しないよう、`ProcessTreeKiller` を通じてツリーごと終了させる。

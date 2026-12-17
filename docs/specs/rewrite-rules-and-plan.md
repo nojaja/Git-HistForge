@@ -24,7 +24,7 @@
 | `targets` | object | 適用対象フラグ群（複数選択可） |
 | `targets.fileContent` | boolean | テキストファイル本文（バイナリ自動スキップ） |
 | `targets.filePath` | boolean | ファイル名・ディレクトリ名 |
-| `targets.commitMessage` | boolean | コミットメッセージ（および注釈付きタグメッセージ） |
+| `targets.commitMessage` | boolean | コミットメッセージ（および注釈付きタグメッセージ。タグメッセージへの適用はレシピの `applyMessageRulesToTagMessage`（既定 `true`）で切替） |
 | `targets.authorCommitter` | boolean | Author / Committer（および注釈付きタグのタガー）の氏名・メールアドレス |
 | `fileGlobFilter` | string (任意) | 本文置換を特定パスパターンに限定するフィルタ（例: `src/**/*.ts`）。**パス置換後のパス**に対して照合する |
 
@@ -36,7 +36,7 @@
 - 「メッセージ中の旧コミットハッシュを新SHAへ書き換える」トグル（`rewriteCommitHashesInMessages`、既定 ON）を提供する。規則は `docs/domain.md` 2.2.2節に従う。
 
 ### 2.3 ファイル完全削除ルール（複数登録可）
-- 対象指定: 完全パス（例: `assets/raw/secret.psd`）または glob パターン（例: `**/*.bin`, `build-cache/**`）。
+- 対象指定: 完全パス（例: `assets/raw/secret.psd`）または glob パターン（例: `**/*.bin`, `build-cache/**`）。完全パスはファイル単位で完全一致したものだけを対象とする（ディレクトリ配下全体は `dir/**` の glob で指定する）。
 - GUIのファイルツリー（全履歴中に一度でも登場した全パス一覧）からチェック選択してルール追加する補助機能を提供する。
 - 空コミット設定: 削除・置換により差分ゼロとなったコミットを「自動ドロップ（既定・マージコミット除く）」または「空コミットとして保持」から選択する。縮退マージ・元から空のコミット・ルートコミットの扱いは `docs/domain.md` 2.2.1節・3.3節に従う。
 
@@ -56,14 +56,39 @@
   - Committer Name / Committer Email / Committer Date（タイムゾーン含む）
   - Commit Message
 
+### 2.6 レシピの保存と検証
+- レシピの保存は `PLANNING` 状態でのみ受け付ける（それ以外は編集不可エラー）。
+- 保存要求には編集元の `baseRevision` を付与し、保存済みレシピの `revision` と一致しない場合は版数競合として拒否する。成功時は `revision` を1増やす。
+- **検証エラーを含むレシピは保存しない**（入力途中の不完全な状態は GUI / MCP クライアント側で保持し、エラーを表示する）。検証項目は、対象ブランチ未選択・存在しないブランチ・ルールIDの重複・無効な正規表現／空パターン・不正な削除パス・Squash 制約違反・存在しないコミットへの個別編集・日時形式（`<unix秒> <+|-HHMM>`）不正とする。
+
 ## 3. 事前プレビュー（Dry-Run 解析）
 
 - ユーザーが「影響範囲をプレビュー」を実行すると、ソースミラーを読み取り専用で走査し、以下を算出・表示する：
-  - 影響を受ける総コミット数（直接変更コミット数 / 子孫波及コミット数）
+  - 影響を受ける総コミット数（直接変更コミット数 / 子孫波及コミット数。「直接変更」の定義は `docs/domain.md` 3.6節）、再利用・ドロップ・Squash 統合の件数
   - 削除対象となるファイルパス一覧と延べヒットコミット数
   - 文字列・パス置換がヒットするコミット一覧と代表差分プレビュー
   - 検証タスクが実行される予定コミット一覧（選択中の検証モードに基づく）
-  - 事前検知できた警告（パス置換によるファイル名衝突候補、参照移動、Submodule/LFS検出、ドロップ予定コミット、マージ→非マージ化予定コミット、解決できない旧ハッシュ参照、非UTF-8ファイルへの正規表現適用、付け替え対象外の参照・タグ）
+  - 事前検知できた警告（下表）
+  - 参照の付け替え予測（選択ブランチ先端・付け替え対象タグ → 予測される新SHA。ドロップにより消える参照は警告に含める）
+
+| 警告コード | 重大度 | 内容 |
+|---|---|---|
+| `DROPPED_COMMITS` | warning | 空コミットとしてドロップ予定のコミット |
+| `MERGE_BECOMES_NON_MERGE` | warning | 縮退マージにより非マージ化するコミット |
+| `SIGNATURE_DROPPED` | warning | 書き換えにより GPG/SSH 署名が失われるコミット |
+| `PATH_COLLISION` | warning | パス置換による衝突候補（リプレイ時は `PAUSED_CONFLICT`） |
+| `UNRESOLVED_HASH` | warning | 解決できない旧ハッシュ参照（理由: DAG外 / 非一意 / ドロップ済み / 未処理） |
+| `SUBMODULE_DETECTED` / `LFS_DETECTED` | warning | Submodule エントリ・LFS ポインタの検出（書き換え対象外） |
+| `NON_UTF8_REGEX` | warning | 非UTF-8ファイルへの正規表現適用 |
+| `WINDOWS_INCOMPATIBLE_PATH` | warning | 書き換え後のパスが Windows で展開できない（予約名・禁止文字・末尾ドット/空白等） |
+| `CASE_COLLISION` | warning | 書き換え後に大文字小文字だけ異なるパスが同居する（大文字小文字非区別のファイルシステムで衝突する） |
+| `REFS_WILL_MOVE` | warning | Squash により統合元のブランチ先端・タグが統合後コミットへ移動する |
+| `TAG_NOT_COMMIT` / `TAG_OUTSIDE_SELECTION` / `REF_EXCLUDED` | warning | 付け替え対象外のタグ・参照（`docs/domain.md` 2.4節） |
+| `REF_DROPPED` | warning | 指すコミットの祖先がすべてドロップされ、出力に作成できない参照 |
+| `INVALID_RENAMED_PATH` | error | パス置換の結果が不正なGit内部パス（空・`.`/`..`・`.git`・`\` 等）になる |
+| `NON_UTF8_PATH` | error | UTF-8 として不正なファイル名がパス置換対象になる（バイト透過の保証ができないため） |
+
+- 重大度 `error` の警告が1件でもある場合、Dry-Run 結果を `blocked` とし、リプレイ開始を禁止する。
 - Dry-Run はソースミラーを読み取るのみで、出力リポジトリ・ワークスペースのファイルを変更しない。手動介入による波及は事前に予測できないため、プレビュー結果はルール適用のみに基づく。
 
 ## 4. 受入条件

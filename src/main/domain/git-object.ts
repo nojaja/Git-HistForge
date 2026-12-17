@@ -14,6 +14,15 @@ export interface GitObjectReader {
   read(sha: Sha): Promise<{ type: GitObjectKind; content: Buffer } | null>;
 }
 
+/**
+ * 1. 処理名: 新規オブジェクトの受け口
+ * 2. 処理概要: ツリー変換・コミット組み立てで新しく作ったオブジェクトの種別・ID・内容を受け取るインターフェース。
+ * 3. 実装理由: ドメインロジックは ID の計算だけを行い、リプレイ時の書き込みを呼び出し側（インフラ層）へ委ねるため。
+ */
+export interface ObjectSink {
+  add(type: GitObjectKind, sha: Sha, content: Buffer): void;
+}
+
 /** 空ツリーのオブジェクト ID（SHA-1）。 */
 export const EMPTY_TREE_SHA: Sha = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 

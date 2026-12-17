@@ -4,6 +4,7 @@ import {
   buildTreeFromFiles,
   type GitObjectReader,
   hashGitObject,
+  type ObjectSink,
   parseTree,
   TREE_MODE,
   type TreeEntry,
@@ -75,6 +76,8 @@ export interface TreeTransformOptions {
   compiled: readonly CompiledReplaceRule[];
   deleteRules: readonly DeleteRule[];
   binaryExtensionDenylist: readonly string[];
+  /** 新しく作った blob・tree の受け口（リプレイ時のみ。Dry-Run では省略）。 */
+  sink?: ObjectSink | undefined;
 }
 
 /** サブツリー単位の変換結果（キャッシュ単位）。 */
@@ -141,6 +144,8 @@ export class TreeTransformer {
   private readonly pathRules: CompiledReplaceRule[];
   private readonly subtreeCache = new Map<string, Promise<SubtreeResult>>();
   private readonly blobCache = new Map<string, Promise<BlobResult>>();
+  /** 読み出した元の tree の ID（書き込み不要な tree の判定用）。 */
+  private readonly originalTrees = new Set<Sha>();
 
   /**
    * 1. 処理名: ツリー変換器の生成
@@ -170,7 +175,7 @@ export class TreeTransformer {
     const paths = files.map((file) => file.path);
     return {
       origTreeSha: treeSha,
-      treeSha: subtree.changed ? buildTreeFromFiles(files) : treeSha,
+      treeSha: subtree.changed ? buildTreeFromFiles(files, (sha, content) => this.emitTree(sha, content)) : treeSha,
       changed: subtree.changed,
       files: subtree.files,
       deleted: subtree.deleted,
@@ -182,6 +187,17 @@ export class TreeTransformer {
       }),
       caseCollisions: findCaseCollisions(paths),
     };
+  }
+
+  /**
+   * 1. 処理名: 新しい tree の通知
+   * 2. 処理概要: 組み立てた tree のうち、元のリポジトリに無いものだけを受け口へ渡す。
+   * 3. 実装理由: 変更のないサブツリーは元と同じ ID になり書き込み不要なため、書き込み量を変更分に抑えるため。
+   * @param sha tree の ID
+   * @param content tree の内容
+   */
+  private emitTree(sha: Sha, content: Buffer): void {
+    if (!this.originalTrees.has(sha)) this.options.sink?.add('tree', sha, content);
   }
 
   /**
@@ -213,6 +229,7 @@ export class TreeTransformer {
   private async walkUncached(treeSha: Sha, prefix: string): Promise<SubtreeResult> {
     const object = await this.reader.read(treeSha);
     if (object?.type !== 'tree') throw new Error(`tree オブジェクトを読み出せません: ${treeSha}`);
+    this.originalTrees.add(treeSha);
     const result: SubtreeResult = { changed: false, files: [], deleted: [], findings: emptyFindings() };
     for (const entry of parseTree(object.content)) {
       const path = `${prefix}${entry.name}`;
@@ -327,8 +344,10 @@ export class TreeTransformer {
       kind === 'lfs_pointer' || (path.endsWith(GITATTRIBUTES) && LFS_FILTER.test(object.content.toString('latin1')));
     if (kind !== 'text' || rules.length === 0) return { sha: entry.sha, hits: {}, nonUtf8Regex: false, lfs };
     const replaced = applyReplaceRules(object.content, rules);
+    const sha = replaced.changed ? hashGitObject('blob', replaced.bytes) : entry.sha;
+    if (replaced.changed) this.options.sink?.add('blob', sha, replaced.bytes);
     return {
-      sha: replaced.changed ? hashGitObject('blob', replaced.bytes) : entry.sha,
+      sha,
       hits: nonZeroHits(replaced.hits),
       nonUtf8Regex: replaced.nonUtf8Regex,
       lfs,

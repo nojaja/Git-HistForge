@@ -136,7 +136,7 @@ export function applyMetadataEdit(metadata: CommitMetadata, edit: CommitMetadata
  * @param b 人物行 b
  * @returns 等しければ true
  */
-function samePerson(a: PersonLine, b: PersonLine): boolean {
+export function samePerson(a: PersonLine, b: PersonLine): boolean {
   return a.name === b.name && a.email === b.email && a.date === b.date;
 }
 

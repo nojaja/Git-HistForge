@@ -11,6 +11,8 @@ export interface WorkspaceLayout {
   executionLog: string;
   /** 出力リポジトリの core.hooksPath に指定する空ディレクトリ。 */
   emptyHooksDir: string;
+  /** オブジェクト書き込み用の一時ファイル置き場（出力リポジトリの .git 内）。 */
+  objectTempDir: string;
 }
 
 /** 出力リポジトリの core.hooksPath（作業ツリーのルートからの相対パス）。 */
@@ -35,6 +37,7 @@ export function workspaceLayout(root: string, repoDirName: string): WorkspaceLay
     commitMap: join(root, 'commit-map.jsonl'),
     executionLog: join(root, 'execution-log.jsonl'),
     emptyHooksDir: join(outputRepo, ...EMPTY_HOOKS_RELATIVE.split('/')),
+    objectTempDir: join(outputRepo, '.git', 'histforge-tmp'),
   };
 }
 
