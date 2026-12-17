@@ -61,3 +61,6 @@ export interface RetryRequest {
 
 /** 外部ツールで開く対象。 */
 export type OpenTarget = 'workspace' | 'outputRepo' | 'scriptDir';
+
+/** 開き方（外部エディタ・ファイラー・ターミナル）。 */
+export type OpenTool = 'editor' | 'folder' | 'terminal';

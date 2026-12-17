@@ -2,6 +2,7 @@
 import type { DeleteRule, EmptyCommitPolicy } from '@shared/types';
 import { computed } from 'vue';
 import { usePlanStore } from '../../stores/plan';
+import PathSearchPanel from './PathSearchPanel.vue';
 
 const plan = usePlanStore();
 const rules = computed(() => plan.draft?.deleteRules ?? []);
@@ -22,16 +23,18 @@ function update(index: number, change: (rule: DeleteRule) => void): void {
 
 /**
  * 1. 処理名: 削除ルールの追加
- * 2. 処理概要: 空の glob 削除ルールを末尾に加える。
+ * 2. 処理概要: 削除ルールを末尾に加える（既定は空の glob。検索結果からはパスまたは glob を指定して加える）。
  * 3. 実装理由: 不要ファイルを履歴から削除するルールを登録するため。
+ * @param kind ルールの種類
+ * @param pattern パターン
  */
-function add(): void {
+function add(kind: DeleteRule['kind'] = 'glob', pattern = ''): void {
   plan.edit((recipe) => {
     recipe.deleteRules.push({
       id: `delete-${crypto.randomUUID().slice(0, 8)}`,
       enabled: true,
-      kind: 'glob',
-      pattern: '',
+      kind,
+      pattern,
     });
   });
 }
@@ -110,10 +113,14 @@ const issuesFor = (id: string) => plan.issues.filter((issue) => issue.target ===
     <button
       type="button"
       data-testid="add-delete-rule"
-      @click="add"
+      @click="add()"
     >
       削除ルールを追加
     </button>
+    <PathSearchPanel
+      :rules="rules"
+      @add="add"
+    />
     <fieldset>
       <legend>変更の無くなったコミット</legend>
       <label><input

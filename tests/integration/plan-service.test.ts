@@ -69,6 +69,20 @@ describe('PlanService（docs/specs/rewrite-rules-and-plan.md 第4節）', () => 
     ...overrides,
   });
 
+  it.each<[string, string[]]>([
+    ['secret', [SECRET]],
+    ['**/*.ts', ['src/app.ts']],
+    ['', [README, SECRET, 'bin.dat', 'feature.txt', 'src/app.ts']],
+  ])('履歴（全ブランチ・削除済みを含む）のパスを「%s」で検索できる', async (query, paths) => {
+    const result = await service.searchPaths({ query, limit: 100 });
+    expect([...result.paths].sort()).toEqual([...paths].sort());
+    expect(result.truncated).toBe(false);
+  });
+
+  it('不正な glob の検索は INVALID_QUERY で失敗する', async () => {
+    await expect(service.searchPaths({ query: '/root/*', limit: 10 })).rejects.toMatchObject({ code: 'INVALID_QUERY' });
+  });
+
   it('ルールがなければ全コミットを再利用し、参照は元の SHA を指す', async () => {
     const result = await service.dryRun();
     expect(result.totals).toEqual({ commits: 6, direct: 0, propagated: 0, reused: 6, dropped: 0, squashed: 0 });

@@ -19,6 +19,9 @@ import type {
   McpStatus,
   OpenHistoryRequest,
   OpenTarget,
+  OpenTool,
+  PathSearchRequest,
+  PathSearchResult,
   RecentWorkspace,
   RecipeIssue,
   RetryRequest,
@@ -47,6 +50,7 @@ export interface IpcContract {
   'plan:validate': { args: [recipe: RewriteRecipe]; result: RecipeIssue[] };
   'plan:save': { args: [recipe: RewriteRecipe, baseRevision: number]; result: RewriteRecipe };
   'plan:dryRun': { args: [recipe: RewriteRecipe]; result: DryRunResult };
+  'plan:searchPaths': { args: [request: PathSearchRequest]; result: PathSearchResult };
   'verification:validate': { args: [config: VerificationConfig]; result: VerificationIssue[] };
   'verification:save': { args: [config: VerificationConfig]; result: VerificationConfig };
   'replay:start': { args: []; result: undefined };
@@ -73,7 +77,7 @@ export interface IpcContract {
   'history:correspondence': { args: [viewId: number, index: number]; result: Correspondence | null };
   'history:fileDiff': { args: [request: FileDiffRequest]; result: FileDiff };
   'history:openExternalDiff': { args: [request: FileDiffRequest]; result: undefined };
-  'external:open': { args: [target: OpenTarget, tool: 'editor' | 'folder']; result: undefined };
+  'external:open': { args: [target: OpenTarget, tool: OpenTool]; result: undefined };
   'settings:getExternalTools': { args: []; result: ExternalToolSettings };
   'settings:setExternalTools': { args: [settings: ExternalToolSettings]; result: ExternalToolSettings };
   'settings:getUiPreferences': { args: []; result: UiPreferences };
@@ -102,6 +106,7 @@ export const IPC_CHANNELS: readonly IpcChannel[] = Object.freeze([
   'plan:validate',
   'plan:save',
   'plan:dryRun',
+  'plan:searchPaths',
   'verification:validate',
   'verification:save',
   'replay:start',

@@ -2,11 +2,12 @@ import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import type { ExternalToolSettings, Sha } from '@shared/types';
-import { buildEditorCommand } from '../domain/command-line';
+import { buildEditorCommand, type CommandLine, defaultTerminalCommands } from '../domain/command-line';
 import type { GitCli } from './git-cli';
 
 /** 外部ツール起動の失敗種別。 */
-export type LaunchErrorCode = 'OPEN_FAILED' | 'EDITOR_FAILED' | 'DIFFTOOL_NOT_CONFIGURED' | 'DIFFTOOL_FAILED';
+export type LaunchErrorCode =
+  'OPEN_FAILED' | 'EDITOR_FAILED' | 'TERMINAL_FAILED' | 'DIFFTOOL_NOT_CONFIGURED' | 'DIFFTOOL_FAILED';
 
 /**
  * 1. 処理名: 外部ツール起動エラー
@@ -57,6 +58,20 @@ export interface ExternalLauncherDeps {
   settings: () => Promise<ExternalToolSettings>;
   /** 差分用の一時ファイルを置くディレクトリ。 */
   tempRoot: string;
+  /** 既定のターミナルを選ぶための OS。 */
+  platform: NodeJS.Platform;
+}
+
+/**
+ * 1. 処理名: コマンド行の分解
+ * 2. 処理概要: 分割済みの引数列を、コマンドと引数に分ける。
+ * 3. 実装理由: 設定のコマンドと既定の候補を同じ形で起動するため。
+ * @param parts 分割済みの引数列（先頭がコマンド）
+ * @returns コマンドと引数
+ */
+function toCommandLine(parts: readonly string[]): CommandLine {
+  const [command, ...args] = parts;
+  return { command: command as string, args };
 }
 
 /**
@@ -129,6 +144,32 @@ export class ExternalLauncher {
     } catch (error) {
       throw new LaunchError('EDITOR_FAILED', `エディタを起動できませんでした（${editorCommand}）: ${String(error)}`);
     }
+  }
+
+  /**
+   * 1. 処理名: ターミナルで開く
+   * 2. 処理概要: 設定のターミナルコマンドで、指定のフォルダを作業フォルダとしてターミナルを起動する。未設定なら OS の既定の
+   *    ターミナルを候補の順に試す。
+   * 3. 実装理由: 出力リポジトリで確認・push のコマンドを利用者自身が実行できるようにするため（docs/specs/gui-views.md 2.4）。
+   * @param path 開くフォルダ
+   * @returns 完了
+   */
+  async openInTerminal(path: string): Promise<void> {
+    const { terminalCommand } = await this.deps.settings();
+    const candidates: CommandLine[] =
+      terminalCommand === null
+        ? defaultTerminalCommands(this.deps.platform, path)
+        : [toCommandLine(buildEditorCommand(terminalCommand, path))];
+    const failures: string[] = [];
+    for (const candidate of candidates) {
+      try {
+        await this.deps.spawnDetached({ ...candidate, cwd: path });
+        return;
+      } catch (error) {
+        failures.push(`${candidate.command}: ${String(error)}`);
+      }
+    }
+    throw new LaunchError('TERMINAL_FAILED', `ターミナルを起動できませんでした（${failures.join(' / ')}）`);
   }
 
   /**

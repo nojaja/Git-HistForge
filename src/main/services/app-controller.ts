@@ -7,6 +7,9 @@ import type {
   ExternalToolSettings,
   FileDiffRequest,
   OpenTarget,
+  OpenTool,
+  PathSearchRequest,
+  PathSearchResult,
   RecentWorkspace,
   RecipeIssue,
   RetryRequest,
@@ -328,6 +331,17 @@ export class AppController {
   }
 
   /**
+   * 1. 処理名: 履歴内のパスの検索
+   * 2. 処理概要: 元の履歴に現れたファイルのパスを検索する。
+   * 3. 実装理由: ファイル削除タブで削除対象を探すため（docs/specs/gui-views.md 2.2）。
+   * @param request 検索語と上限件数
+   * @returns 検索結果
+   */
+  searchPaths(request: PathSearchRequest): Promise<PathSearchResult> {
+    return this.require().plan.searchPaths(request);
+  }
+
+  /**
    * 1. 処理名: レシピの保存
    * 2. 処理概要: 版数を確認してレシピを保存する。
    * 3. 実装理由: 外部（MCP）による更新との競合を版数で検出するため。
@@ -613,11 +627,16 @@ export class AppController {
    * @param target 開く対象
    * @param tool エディタまたはファイラー
    */
-  async open(target: OpenTarget, tool: 'editor' | 'folder'): Promise<void> {
+  async open(target: OpenTarget, tool: OpenTool): Promise<void> {
     const paths = toSessionView(this.require().opened).paths;
     const path = { workspace: paths.root, outputRepo: paths.outputRepo, scriptDir: paths.scriptDir }[target];
-    if (tool === 'editor') await this.deps.launcher.openInEditor(path);
-    else await this.deps.launcher.openPath(path);
+    const launcher = this.deps.launcher;
+    const open = {
+      editor: () => launcher.openInEditor(path),
+      folder: () => launcher.openPath(path),
+      terminal: () => launcher.openInTerminal(path),
+    }[tool];
+    await open();
   }
 
   /**

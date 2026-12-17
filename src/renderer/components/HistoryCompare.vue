@@ -30,6 +30,12 @@ const props = withDefaults(
     rightTitle?: string;
     rightExtra?: ((row: HistoryRow) => string) | null;
     rightExtraHeader?: string | null;
+    /** 編集元の行に付ける補足（影響予定など）。 */
+    leftExtra?: ((row: HistoryRow) => string) | null;
+    leftExtraHeader?: string | null;
+    /** 編集元の行のチェック状態（指定するとチェック欄を出す）。 */
+    leftChecked?: ((row: HistoryRow) => boolean) | null;
+    leftCheckHeader?: string;
   }>(),
   {
     recipe: null,
@@ -39,10 +45,17 @@ const props = withDefaults(
     rightTitle: '編集後',
     rightExtra: null,
     rightExtraHeader: null,
+    leftExtra: null,
+    leftExtraHeader: null,
+    leftChecked: null,
+    leftCheckHeader: '',
   },
 );
 
-const emit = defineEmits<{ selectCommit: [selection: CommitSelection | null] }>();
+const emit = defineEmits<{
+  selectCommit: [selection: CommitSelection | null];
+  checkCommit: [sha: string, checked: boolean];
+}>();
 
 const view = useHistoryView();
 const preferences = usePreferencesStore();
@@ -206,6 +219,18 @@ function setMode(next: CompareMode): Promise<void> {
 const search = (side: HistorySide) => (query: string, regex: boolean, caseSensitive: boolean) =>
   call('history:search', { viewId: view.info.value?.viewId ?? 0, side, query, regex, caseSensitive });
 
+/**
+ * 1. 処理名: 編集元の行のチェック
+ * 2. 処理概要: チェックした行の編集元のコミットを通知する。
+ * 3. 実装理由: 検証対象の手動指定をグラフから行えるようにするため（docs/specs/gui-views.md 2.2）。
+ * @param index 行番号
+ * @param checked チェックした
+ */
+function checkLeft(index: number, checked: boolean): void {
+  const sha = view.rowAt('left', index)?.sha;
+  if (sha) emit('checkCommit', sha, checked);
+}
+
 defineExpose({ reload });
 </script>
 
@@ -259,6 +284,11 @@ defineExpose({ reload });
         :compare-to="selection?.side === 'left' ? compareFrom : null"
         :highlighted="selection?.side === 'right' ? counterpart : null"
         :current="currentIndex"
+        :extra="leftExtra"
+        :extra-header="leftExtraHeader"
+        :checked="leftChecked"
+        :check-header="leftCheckHeader"
+        @check="checkLeft"
         @select="(index: number, withCtrl: boolean) => select('left', index, withCtrl)"
         @close="selection = null"
       />

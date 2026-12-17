@@ -70,6 +70,7 @@ function createController(): { controller: AppController; environment: ReturnTyp
       spawnDetached: spawnDetachedProcess,
       settings: () => externalTools.read(),
       tempRoot: tmpdir(),
+      platform: process.platform,
     }),
     externalTools,
     uiPreferences: new SettingsFile(join(userData, 'ui-preferences.json'), normalizeUiPreferences),

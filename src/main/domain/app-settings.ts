@@ -43,15 +43,26 @@ function asBoolean(value: unknown, fallback: boolean): boolean {
 
 /**
  * 1. 処理名: 外部ツール設定の正規化
- * 2. 処理概要: エディタコマンドを前後の空白を除いた文字列にし、空なら null（OS 既定で開く）とする。
+ * 2. 処理概要: エディタ・ターミナルのコマンドを前後の空白を除いた文字列にし、空なら null（OS 既定）とする。
  * 3. 実装理由: 設定ファイルの欠け・不正値を既定値で補うため（docs/specs/gui-views.md 2.7）。
  * @param value 読み込んだ値（ファイルがなければ undefined）
  * @returns 外部ツール設定
  */
 export function normalizeExternalToolSettings(value: unknown): ExternalToolSettings {
-  const command = asRecord(value)['editorCommand'];
-  const trimmed = typeof command === 'string' ? command.trim() : '';
-  return { editorCommand: trimmed === '' ? null : trimmed };
+  const record = asRecord(value);
+  return { editorCommand: commandOf(record['editorCommand']), terminalCommand: commandOf(record['terminalCommand']) };
+}
+
+/**
+ * 1. 処理名: コマンド設定の正規化
+ * 2. 処理概要: 前後の空白を除き、空や文字列以外は null（OS の既定）とする。
+ * 3. 実装理由: エディタとターミナルのコマンド設定を同じ規則で扱うため。
+ * @param value 読み込んだ値
+ * @returns コマンドまたは null
+ */
+function commandOf(value: unknown): string | null {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  return trimmed === '' ? null : trimmed;
 }
 
 /**
@@ -91,6 +102,7 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
     },
     columnWidths: normalizeWidths(record['columnWidths']),
     compareMode: (mode === 'independent' ? 'independent' : 'aligned') satisfies CompareMode,
+    showTags: asBoolean(record['showTags'], true),
   };
 }
 

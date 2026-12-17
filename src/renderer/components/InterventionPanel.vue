@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { OpenTarget, PauseInfo, SessionState } from '@shared/types';
+import type { OpenTarget, OpenTool, PauseInfo, SessionState } from '@shared/types';
 import { storeToRefs } from 'pinia';
 import { computed, onMounted, ref } from 'vue';
 import { call, errorMessage } from '../api';
@@ -35,7 +35,7 @@ onMounted(() => void replay.refreshChanges());
  * @param tool エディタまたはフォルダ
  * @returns 完了
  */
-async function openExternal(target: OpenTarget, tool: 'editor' | 'folder'): Promise<void> {
+async function openExternal(target: OpenTarget, tool: OpenTool): Promise<void> {
   openError.value = null;
   try {
     await call('external:open', target, tool);

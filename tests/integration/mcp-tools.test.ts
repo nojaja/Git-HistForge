@@ -146,6 +146,14 @@ describe('MCP ツール（メモリ内トランスポート）', () => {
     expect(records.every((record) => record.clientName === 'test-agent')).toBe(true);
   });
 
+  it('履歴内のパスを検索でき、不正な glob は INVALID_ARGUMENT を返す', async () => {
+    await createWorkspace();
+    const found = await call('plan_search_paths', { query: 'secret' });
+    expect(found).toEqual({ isError: false, data: { paths: ['secret.txt'], total: 1, truncated: false } });
+    const invalid = await call('plan_search_paths', { query: '/root/*' });
+    expect(invalid.data['code']).toBe('INVALID_ARGUMENT');
+  });
+
   it('古い baseRevision は REVISION_CONFLICT、誤ったルールは INVALID_ARGUMENT を返し、レシピを変えない', async () => {
     await createWorkspace();
     const revision = (await call('rules_get')).data['revision'] as number;

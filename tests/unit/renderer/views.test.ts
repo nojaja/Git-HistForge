@@ -217,7 +217,7 @@ describe('画面', () => {
     expect(api.calls.some((call) => call.channel === 'replay:finalize')).toBe(true);
   });
 
-  it('Complete: 安全性バッジとソースミラーの注意を表示する（G9）', async () => {
+  it('Complete: 安全性バッジとソースミラーの注意を表示し、出力リポジトリをターミナルで開ける（G9）', async () => {
     const api = installApi({ 'external:open': () => undefined });
     openWorkspace(
       sessionView({
@@ -250,5 +250,12 @@ describe('画面', () => {
     await warning.find('button').trigger('click');
     await settle();
     expect(api.calls.find((call) => call.channel === 'external:open')?.args).toEqual(['workspace', 'folder']);
+
+    await wrapper.get('[data-testid="open-terminal"]').trigger('click');
+    await settle();
+    expect(api.calls.filter((call) => call.channel === 'external:open').at(-1)?.args).toEqual([
+      'outputRepo',
+      'terminal',
+    ]);
   });
 });

@@ -105,6 +105,7 @@ export function createIpcHandlers(services: IpcServices): IpcHandlers {
     'plan:validate': (recipe) => controller.validateRecipe(recipe),
     'plan:save': (recipe, baseRevision) => controller.saveRecipe(recipe, baseRevision),
     'plan:dryRun': (recipe) => controller.dryRun(recipe),
+    'plan:searchPaths': (request) => controller.searchPaths(request),
     'verification:validate': (config) => controller.validateVerification(config),
     'verification:save': (config) => controller.saveVerification(config),
     'replay:start': () => controller.runReplay({ kind: 'start' }),

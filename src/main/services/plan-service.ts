@@ -1,6 +1,8 @@
 import type {
   DryRunResult,
   DryRunTotals,
+  PathSearchRequest,
+  PathSearchResult,
   PlannedCommit,
   PlanWarning,
   RefMapEntry,
@@ -8,6 +10,7 @@ import type {
   Sha,
 } from '@shared/types';
 import { type DagCommit, topologicalSort } from '../domain/dag';
+import { parseNameOnlyOutput, searchPaths } from '../domain/path-search';
 import { type RecipeError, type RecipeValidation, validateRecipe } from '../domain/recipe-validation';
 import { planReplay, type ReplayPlan, selectVerificationTargets } from '../domain/replay-planner';
 import { isRecipeEditable } from '../domain/session-state';
@@ -134,6 +137,7 @@ function countTotals(commits: readonly PlannedCommit[]): DryRunTotals {
  */
 export class PlanService {
   private repository: Promise<RepositoryInfo> | null = null;
+  private historyPaths: Promise<string[]> | null = null;
 
   /**
    * 1. 処理名: 計画サービスの生成
@@ -166,6 +170,37 @@ export class PlanService {
    */
   repositoryInfo(): Promise<RepositoryInfo> {
     return this.loadRepository();
+  }
+
+  /**
+   * 1. 処理名: 履歴内のパスの検索
+   * 2. 処理概要: ソースミラーの全参照の履歴に一度でも現れたファイルのパスから、検索語に一致するものを返す。
+   *    パスの一覧は初回のみ読み込む（読み込みに失敗したら次回読み直す）。
+   * 3. 実装理由: 履歴内の全ファイルから削除対象を探せるようにするため（docs/specs/gui-views.md 2.2）。
+   * @param request 検索語と上限件数
+   * @returns 検索結果
+   */
+  async searchPaths(request: PathSearchRequest): Promise<PathSearchResult> {
+    this.historyPaths ??= this.readHistoryPaths();
+    const pending = this.historyPaths;
+    pending.catch(() => {
+      if (this.historyPaths === pending) this.historyPaths = null;
+    });
+    return searchPaths(await pending, request.query, request.limit);
+  }
+
+  /**
+   * 1. 処理名: 履歴内のパスの読み込み
+   * 2. 処理概要: 全参照の履歴で追加されたファイルのパス（マージで持ち込まれたものを含む、改名は検出しない）を読む。
+   * 3. 実装理由: 一度でも存在したパスはいずれかのコミットで追加されているため、追加の記録だけで全パスを得られるため。
+   * @returns パスの一覧（昇順）
+   */
+  private async readHistoryPaths(): Promise<string[]> {
+    const output = await this.deps.git.runText(
+      ['log', '--all', '--no-renames', '-m', '--diff-filter=A', '--format=', '--name-only', '-z'],
+      { cwd: this.deps.workspace.layout.sourceMirror },
+    );
+    return parseNameOnlyOutput(output);
   }
 
   /**

@@ -8,25 +8,30 @@ const emit = defineEmits<{ close: [] }>();
 
 const preferences = usePreferencesStore();
 const editorCommand = ref('');
+const terminalCommand = ref('');
 
 watch(
   () => props.open,
   (open) => {
-    if (open) editorCommand.value = preferences.tools?.editorCommand ?? '';
+    if (!open) return;
+    editorCommand.value = preferences.tools?.editorCommand ?? '';
+    terminalCommand.value = preferences.tools?.terminalCommand ?? '';
   },
   { immediate: true },
 );
 
 /**
  * 1. 処理名: 設定の保存
- * 2. 処理概要: 外部エディタのコマンドを保存し、成功したらダイアログを閉じる（空欄は OS の既定に戻す）。
- * 3. 実装理由: 外部エディタを利用者が選べるようにするため（docs/specs/gui-views.md 2.7）。
+ * 2. 処理概要: 外部エディタ・ターミナルのコマンドを保存し、成功したらダイアログを閉じる（空欄は OS の既定に戻す）。
+ * 3. 実装理由: 外部エディタ・ターミナルを利用者が選べるようにするため（docs/specs/gui-views.md 2.7）。
  * @returns 完了
  */
 async function save(): Promise<void> {
-  const command = editorCommand.value.trim();
-  if (await preferences.saveTools({ editorCommand: command === '' ? null : command })) emit('close');
+  const tools = { editorCommand: orDefault(editorCommand.value), terminalCommand: orDefault(terminalCommand.value) };
+  if (await preferences.saveTools(tools)) emit('close');
 }
+
+const orDefault = (text: string): string | null => (text.trim() === '' ? null : text.trim());
 </script>
 
 <template>
@@ -49,8 +54,18 @@ async function save(): Promise<void> {
           data-testid="editor-command"
         >
       </label>
+      <label>
+        ターミナルのコマンド
+        <input
+          v-model="terminalCommand"
+          type="text"
+          placeholder="例: wt.exe -d {path}"
+          data-testid="terminal-command"
+        >
+      </label>
       <p class="hint">
-        {path} は開くフォルダに置き換えます（省略時は末尾に付けます）。空欄のときは OS の既定のアプリで開きます。
+        {path} は開くフォルダに置き換えます（省略時は末尾に付けます）。エディタが空欄のときは OS の既定のアプリで開きます。
+        ターミナルが空欄のときは、Windows は Windows Terminal（なければ cmd）、Linux は x-terminal-emulator を使います。
         差分表示は git の diff.tool（未設定なら merge.tool）を使います。
       </p>
       <McpSettingsSection />

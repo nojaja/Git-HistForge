@@ -39,6 +39,7 @@ export function createControllerFixture(userData: string): ControllerFixture {
       spawnDetached: async () => undefined,
       settings: () => externalTools.read(),
       tempRoot: userData,
+      platform: process.platform,
     }),
     externalTools,
     uiPreferences: new SettingsFile(join(userData, 'ui.json'), normalizeUiPreferences),

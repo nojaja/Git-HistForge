@@ -68,3 +68,27 @@ export function buildEditorCommand(template: string, path: string): string[] {
   if (!args.some((arg) => arg.includes(PATH_PLACEHOLDER))) return [...args, path];
   return args.map((arg) => arg.split(PATH_PLACEHOLDER).join(path));
 }
+
+/** 起動するコマンドと引数。 */
+export interface CommandLine {
+  command: string;
+  args: string[];
+}
+
+/**
+ * 1. 処理名: 既定のターミナルの候補
+ * 2. 処理概要: OS ごとの既定のターミナルの起動方法を、試す順に返す（作業フォルダは起動側で指定する）。
+ *    Windows は Windows Terminal、なければ cmd。それ以外は x-terminal-emulator。
+ * 3. 実装理由: 設定がなくても出力リポジトリをターミナルで開けるようにするため（docs/specs/gui-views.md 2.4）。
+ * @param platform OS
+ * @param path 開くフォルダ
+ * @returns 起動方法の候補
+ */
+export function defaultTerminalCommands(platform: NodeJS.Platform, path: string): CommandLine[] {
+  if (platform === 'win32')
+    return [
+      { command: 'wt.exe', args: ['-d', path] },
+      { command: 'cmd.exe', args: ['/K'] },
+    ];
+  return [{ command: 'x-terminal-emulator', args: [] }];
+}

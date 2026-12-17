@@ -54,6 +54,7 @@ describe('AppController', () => {
         },
         settings: () => externalTools.read(),
         tempRoot: temp.path,
+        platform: process.platform,
       }),
       externalTools,
       uiPreferences: new SettingsFile(join(temp.path, 'ui.json'), normalizeUiPreferences),
@@ -171,9 +172,10 @@ describe('AppController', () => {
     await controller.open('scriptDir', 'folder');
     expect(opened).toEqual([view.paths.outputRepo, view.paths.scriptDir]);
 
-    await controller.saveExternalTools({ editorCommand: 'code -n "{path}"' });
+    await controller.saveExternalTools({ editorCommand: 'code -n "{path}"', terminalCommand: null });
     expect(JSON.parse(await readFile(join(temp.path, EDITOR_JSON), 'utf8'))).toEqual({
       editorCommand: 'code -n "{path}"',
+      terminalCommand: null,
     });
     await controller.open('workspace', 'editor');
     expect(spawned).toEqual([{ command: 'code', args: ['-n', view.paths.root], cwd: view.paths.root }]);
@@ -247,8 +249,9 @@ describe('ExternalLauncher（git difftool）', () => {
       spawnDetached: async (command) => {
         spawned.push(command);
       },
-      settings: async () => ({ editorCommand: null }),
+      settings: async () => ({ editorCommand: null, terminalCommand: null }),
       tempRoot: temp.path,
+      platform: process.platform,
     });
   });
 
@@ -299,8 +302,9 @@ describe('ExternalLauncher（git difftool）', () => {
       spawnDetached: async () => {
         throw new Error('ENOENT');
       },
-      settings: async () => ({ editorCommand: 'missing-editor' }),
+      settings: async () => ({ editorCommand: 'missing-editor', terminalCommand: null }),
       tempRoot: temp.path,
+      platform: process.platform,
     });
     await expect(failing.openCommitDiff(repo.path, a, a, 'a.txt')).rejects.toMatchObject({ code: 'DIFFTOOL_FAILED' });
     await expect(failing.openInEditor(repo.path)).rejects.toMatchObject({ code: 'EDITOR_FAILED' });

@@ -1,4 +1,6 @@
-# Git-HistForge パッケージング定義（細部は Phase 5 で確定）
+# Git-HistForge パッケージング定義
+# Renderer（vue / pinia を含む）は electron-vite でバンドル済みのため、パッケージへ入る node_modules は
+# Main プロセスの実行時依存（package.json の dependencies）だけとする。
 appId: app.githistforge.desktop
 productName: Git-HistForge
 copyright: Copyright © Git-HistForge contributors
@@ -14,6 +16,8 @@ files:
   - '!**/*.map'
 asar: true
 npmRebuild: false
+# 自動更新・リリースへの公開は行わない（latest.yml を作らず、CI のトークンでの自動公開も防ぐ）
+publish: null
 
 win:
   target:

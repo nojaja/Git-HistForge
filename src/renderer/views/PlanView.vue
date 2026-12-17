@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { CommitDetail } from '@shared/types';
+import type { CommitDetail, HistoryRow, PlannedCommit } from '@shared/types';
 import { storeToRefs } from 'pinia';
 import { computed, nextTick, ref, watch } from 'vue';
 import { call, errorMessage } from '../api';
@@ -10,6 +10,7 @@ import PreviewTab from '../components/plan/PreviewTab.vue';
 import ReplaceRulesTab from '../components/plan/ReplaceRulesTab.vue';
 import VerificationTab from '../components/plan/VerificationTab.vue';
 import { usePlanStore } from '../stores/plan';
+import { usePreferencesStore } from '../stores/preferences';
 import { useReplayStore } from '../stores/replay';
 import { useSessionStore } from '../stores/session';
 
@@ -25,6 +26,8 @@ const TABS: ReadonlyArray<{ key: Tab; label: string }> = [
 const session = useSessionStore();
 const plan = usePlanStore();
 const replay = useReplayStore();
+const preferences = usePreferencesStore();
+const showTags = computed(() => preferences.ui?.showTags ?? true);
 const { draft, dirty, issues, externalUpdate, dryRun, dryRunning, canStart, message } = storeToRefs(plan);
 const tab = ref<Tab>('replace');
 const compare = ref(false);
@@ -46,6 +49,44 @@ watch(
 );
 watch(dryRun, () => historyKey.value++);
 
+const IMPACT_LABELS: Record<PlannedCommit['outcome'], string> = {
+  reused: '',
+  rewritten: '波及',
+  dropped_empty: 'ドロップ',
+  squashed_into_next: '統合',
+  squash_result: '統合',
+};
+const plannedByOrigSha = computed(
+  () => new Map((plan.dryRunStale ? [] : (dryRun.value?.commits ?? [])).map((commit) => [commit.origSha, commit])),
+);
+const manualSelection = computed(() =>
+  plan.verification?.mode === 'manual_selection' ? plan.verification.manualSelection : null,
+);
+const impactOf = (row: HistoryRow): string => {
+  const commit = row.sha ? plannedByOrigSha.value.get(row.sha) : undefined;
+  if (!commit) return '';
+  return commit.outcome === 'rewritten' && commit.direct ? '直接' : IMPACT_LABELS[commit.outcome];
+};
+const checkedOf = computed(() => {
+  const selection = manualSelection.value;
+  return selection ? (row: HistoryRow) => row.sha !== null && selection.includes(row.sha) : null;
+});
+
+/**
+ * 1. 処理名: 検証対象コミットの切り替え
+ * 2. 処理概要: 手動指定モードの検証対象にコミットを加える・外す。
+ * 3. 実装理由: 履歴グラフのチェック列から検証対象を選べるようにするため（docs/specs/gui-views.md 2.2）。
+ * @param sha コミット SHA
+ * @param selected 検証対象にする
+ * @returns 完了
+ */
+function toggleVerificationTarget(sha: string, selected: boolean): Promise<void> {
+  return plan.editVerification((config) => {
+    const others = config.manualSelection.filter((value) => value !== sha);
+    config.manualSelection = selected ? [...others, sha] : others;
+  });
+}
+
 /**
  * 1. 処理名: 対象ブランチの切り替え
  * 2. 処理概要: ブランチを書き換え対象に加える・外す。
@@ -58,6 +99,19 @@ function toggleBranch(branch: string, selected: boolean): void {
     recipe.selectedBranches = selected
       ? [...recipe.selectedBranches.filter((name) => name !== branch), branch]
       : recipe.selectedBranches.filter((name) => name !== branch);
+  });
+}
+
+/**
+ * 1. 処理名: タグ表示の切り替え
+ * 2. 処理概要: 履歴グラフにタグのラベルを表示するかを表示設定として保存する。
+ * 3. 実装理由: タグ表示切替（docs/specs/gui-views.md 2.2）を再起動後も保つため。
+ * @param visible 表示する
+ * @returns 完了
+ */
+function setShowTags(visible: boolean): Promise<void> {
+  return preferences.updateUi((value) => {
+    value.showTags = visible;
   });
 }
 
@@ -168,6 +222,12 @@ function reloadLatest(): void {
             @change="toggleBranch(branch, ($event.target as HTMLInputElement).checked)"
           >{{ branch }}</label>
           <label class="toggle"><input
+            type="checkbox"
+            :checked="showTags"
+            data-testid="show-tags"
+            @change="setShowTags(($event.target as HTMLInputElement).checked)"
+          >タグを表示</label>
+          <label><input
             v-model="compare"
             type="checkbox"
             data-testid="compare-toggle"
@@ -179,7 +239,12 @@ function reloadLatest(): void {
           :compare="compare"
           :reload-key="historyKey"
           right-title="予測"
+          :left-extra="impactOf"
+          left-extra-header="影響"
+          :left-checked="checkedOf"
+          left-check-header="検証対象"
           @select-commit="selectCommit"
+          @check-commit="toggleVerificationTarget"
         />
         <div
           v-if="detail"

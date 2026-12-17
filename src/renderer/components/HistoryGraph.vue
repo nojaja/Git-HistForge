@@ -21,6 +21,9 @@ const props = withDefaults(
     current?: number | null;
     extraHeader?: string | null;
     extra?: ((row: HistoryRow) => string) | null;
+    /** 行のチェック状態（指定すると先頭にチェック欄を出す。空欄行には出さない）。 */
+    checked?: ((row: HistoryRow) => boolean) | null;
+    checkHeader?: string;
     scrollTop?: number;
     /** 表示の識別子（変わったら表示範囲の行を取り直す）。 */
     viewKey?: number | string;
@@ -33,6 +36,8 @@ const props = withDefaults(
     current: null,
     extraHeader: null,
     extra: null,
+    checked: null,
+    checkHeader: '',
     scrollTop: 0,
     viewKey: 0,
   },
@@ -40,6 +45,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   select: [index: number, withCtrl: boolean];
+  check: [index: number, checked: boolean];
   'update:scrollTop': [value: number];
   close: [];
 }>();
@@ -241,6 +247,17 @@ function startResize(column: HistoryColumn, event: MouseEvent): void {
 }
 
 /**
+ * 1. 処理名: 表示する参照
+ * 2. 処理概要: 行の参照のうち、表示設定でタグを隠す場合はタグを除いて返す。
+ * 3. 実装理由: タグの多いリポジトリでブランチのラベルを見やすくするため（docs/specs/gui-views.md 2.2）。
+ * @param row 行
+ * @returns 表示する参照
+ */
+function visibleRefs(row: HistoryRow): string[] {
+  return ui.value?.showTags === false ? row.refs.filter((ref) => !ref.startsWith('refs/tags/')) : row.refs;
+}
+
+/**
  * 1. 処理名: 行の説明欄
  * 2. 処理概要: 件名、または空欄行の理由を返す。
  * 3. 実装理由: 統合・ドロップ・待機の空欄行を区別して表示するため（docs/domain.md 6.3）。
@@ -300,6 +317,11 @@ defineExpose({ scrollToIndex });
     </div>
     <div class="graph-header">
       <span
+        v-if="checked"
+        class="col-check"
+        :title="checkHeader"
+      >✓</span>
+      <span
         class="col-graph"
         :style="{ width: `${graphWidth}px` }"
       >Graph</span>
@@ -333,9 +355,26 @@ defineExpose({ scrollToIndex });
         class="graph-spacer"
         :style="{ height: `${rowCount * ROW_HEIGHT}px` }"
       >
-        <button
+        <div
           v-for="index in visibleIndices"
           :key="index"
+          class="graph-line"
+          :style="{ transform: `translateY(${index * ROW_HEIGHT}px)`, height: `${ROW_HEIGHT}px` }"
+        >
+          <span
+            v-if="checked"
+            class="col-check"
+          >
+            <input
+              v-if="rowAt(index) && !rowAt(index)?.placeholder"
+              type="checkbox"
+              :checked="checked(rowAt(index) as HistoryRow)"
+              :aria-label="`${shortSha((rowAt(index) as HistoryRow).sha)}: ${checkHeader}`"
+              data-testid="row-check"
+              @change="emit('check', index, ($event.target as HTMLInputElement).checked)"
+            >
+          </span>
+          <button
           type="button"
           class="graph-row"
           :data-index="index"
@@ -349,7 +388,6 @@ defineExpose({ scrollToIndex });
             hit: hitSet.has(index),
             placeholder: rowAt(index)?.placeholder,
           }"
-          :style="{ transform: `translateY(${index * ROW_HEIGHT}px)`, height: `${ROW_HEIGHT}px` }"
           @click="emit('select', index, $event.ctrlKey || $event.metaKey)"
           @keydown="onKeydown"
         >
@@ -372,7 +410,7 @@ defineExpose({ scrollToIndex });
             >
               <template v-if="column === 'description'">
                 <span
-                  v-for="refName in (rowAt(index) as HistoryRow).refs"
+                  v-for="refName in visibleRefs(rowAt(index) as HistoryRow)"
                   :key="refName"
                   class="ref-label"
                   :class="refName.startsWith('refs/tags/') ? 'tag' : 'branch'"
@@ -394,7 +432,8 @@ defineExpose({ scrollToIndex });
               class="col-extra"
             >{{ extra(rowAt(index) as HistoryRow) }}</span>
           </template>
-        </button>
+          </button>
+        </div>
       </div>
     </div>
   </section>
@@ -469,13 +508,24 @@ defineExpose({ scrollToIndex });
 .graph-spacer {
   position: relative;
 }
-.graph-row {
+.graph-line {
   position: absolute;
   left: 0;
   right: 0;
   top: 0;
+  display: flex;
+}
+.col-check {
+  flex: none;
+  width: 22px;
+  text-align: center;
+}
+.graph-row {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
   cursor: default;
-  width: 100%;
   padding: 0;
   border: none;
   background: transparent;

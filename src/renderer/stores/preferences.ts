@@ -6,7 +6,7 @@ import { call, errorMessage } from '../api';
 /** 表示設定と外部ツール設定（docs/architecture.md 3.2）。 */
 export const usePreferencesStore = defineStore('preferences', () => {
   const ui = ref<UiPreferences | null>(null);
-  const tools = ref<ExternalToolSettings>({ editorCommand: null });
+  const tools = ref<ExternalToolSettings>({ editorCommand: null, terminalCommand: null });
   const error = ref<string | null>(null);
 
   /**

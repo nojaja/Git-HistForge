@@ -139,3 +139,21 @@ export interface DryRunResult {
   /** 重大度 error の警告があり、リプレイを開始できない。 */
   blocked: boolean;
 }
+
+/** 履歴内のパス検索の要求（docs/specs/gui-views.md 2.2 ファイル削除タブ）。 */
+export interface PathSearchRequest {
+  /** 部分一致の文字列、または glob（`*` `?` `[` `{` を含む場合。削除ルールと同じ照合）。空ならすべて。 */
+  query: string;
+  /** 返す件数の上限。 */
+  limit: number;
+}
+
+/** 履歴内のパス検索の結果。 */
+export interface PathSearchResult {
+  /** 一致したパス（昇順、上限まで）。 */
+  paths: string[];
+  /** 一致した総数。 */
+  total: number;
+  /** 上限を超えたため省いたパスがある。 */
+  truncated: boolean;
+}

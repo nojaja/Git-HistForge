@@ -45,11 +45,18 @@ describe('splitCommandLine / buildEditorCommand', () => {
 });
 
 describe('設定の正規化', () => {
-  it('外部ツール設定: 空白のみ・不正値は null', () => {
-    expect(normalizeExternalToolSettings(undefined)).toEqual({ editorCommand: null });
-    expect(normalizeExternalToolSettings({ editorCommand: '  ' })).toEqual({ editorCommand: null });
-    expect(normalizeExternalToolSettings({ editorCommand: 42 })).toEqual({ editorCommand: null });
-    expect(normalizeExternalToolSettings({ editorCommand: ' code ' })).toEqual({ editorCommand: 'code' });
+  it.each<[unknown, { editorCommand: string | null; terminalCommand: string | null }]>([
+    [undefined, { editorCommand: null, terminalCommand: null }],
+    [
+      { editorCommand: '  ', terminalCommand: 42 },
+      { editorCommand: null, terminalCommand: null },
+    ],
+    [
+      { editorCommand: ' code ', terminalCommand: ' wt -d {path} ' },
+      { editorCommand: 'code', terminalCommand: 'wt -d {path}' },
+    ],
+  ])('外部ツール設定: 空白のみ・不正値は null（%j）', (value, expected) => {
+    expect(normalizeExternalToolSettings(value)).toEqual(expected);
   });
 
   it('表示設定: 欠けた項目は既定値、列幅は範囲内へ丸める', () => {
@@ -57,15 +64,18 @@ describe('設定の正規化', () => {
       visibleColumns: { date: true, author: true, commit: true },
       columnWidths: DEFAULT_COLUMN_WIDTHS,
       compareMode: 'aligned',
+      showTags: true,
     });
     const normalized = normalizeUiPreferences({
       visibleColumns: { date: false, author: 'no' },
       columnWidths: { date: 10, author: 99999, commit: 120.6, description: 'x' },
       compareMode: 'independent',
+      showTags: false,
     });
     expect(normalized.visibleColumns).toEqual({ date: false, author: true, commit: true });
     expect(normalized.columnWidths).toEqual({ description: 480, date: 40, author: 2000, commit: 121 });
     expect(normalized.compareMode).toBe('independent');
+    expect(normalized.showTags).toBe(false);
   });
 
   it.each<[string, unknown, { enabled: boolean; port: number; token: string | null }]>([

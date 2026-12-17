@@ -59,7 +59,7 @@ flowchart TB
 | 永続化 | JSON + JSONL（ワークスペース配下） | セッション状態・編集レシピ・SHAマップ・実行ログ |
 | 外部操作 | MCP（`@modelcontextprotocol/sdk` + `zod`、Streamable HTTP） | 開発エージェント・テストからの GUI 同等操作（[ADR 0005](adr/0005-mcp-interface.md)） |
 | テスト | Vitest | ドメインロジック・ルール変換・Git統合テスト（一時リポジトリ利用） |
-| パッケージング | `electron-builder` | Windows（NSISインストーラ / Portable EXE）、Linux（AppImage定義） |
+| パッケージング | `electron-builder` | Windows（NSISインストーラ / Portable EXE）、Linux（AppImage定義）。自動更新・公開は行わない（`publish: null`）。Renderer の依存（Vue・Pinia）は Vite でバンドルするため `devDependencies` に置き、パッケージには Main の実行時依存だけを含める |
 
 ## 3. ワークスペースのディレクトリ構造
 
@@ -153,8 +153,8 @@ type SessionState = 'INITIALIZING' | 'PLANNING' | 'REPLAYING' | 'VERIFYING'
 ### 3.2 アプリ単位の保存データ
 
 - `app.getPath('userData')/recent-workspaces.json`: 最近開いたワークスペースの絶対パス・最終状態・進捗・最終オープン時刻の一覧（最大20件）。認証情報や編集レシピは保存しない。ファイルが破損している場合は自動で初期化せず、エラーとして通知する。
-- `app.getPath('userData')/ui-preferences.json`: 履歴グラフの列の表示有無・列幅、履歴比較の表示モード（行揃え / 独立）などの表示設定。ワークスペースには依存しない。
-- `app.getPath('userData')/external-tools.json`: 外部エディタのコマンド（`{path}` を対象パスに置き換える。未設定時は OS 既定のファイラー・アプリで開く）。差分ツールは git の `diff.tool` 設定に従うため保存しない（`docs/specs/gui-views.md` 2.7）。
+- `app.getPath('userData')/ui-preferences.json`: 履歴グラフの列の表示有無・列幅・タグの表示有無、履歴比較の表示モード（行揃え / 独立）などの表示設定。ワークスペースには依存しない。
+- `app.getPath('userData')/external-tools.json`: 外部エディタとターミナルのコマンド（`{path}` を対象パスに置き換える。未設定時はエディタは OS 既定のファイラー・アプリ、ターミナルは OS ごとの既定の候補で開く）。差分ツールは git の `diff.tool` 設定に従うため保存しない（`docs/specs/gui-views.md` 2.7）。
 - `app.getPath('userData')/mcp-settings.json`: MCP サーバーの有効／無効、待ち受けポート、アクセストークン（本アプリのローカル API 専用。Git の認証情報ではない）。
 
 ## 4. レイヤー責務
@@ -174,7 +174,7 @@ type SessionState = 'INITIALIZING' | 'PLANNING' | 'REPLAYING' | 'VERIFYING'
 - **Main - Infrastructure (`src/main/infra/`)**:
   - `GitCli`: `git` コマンドのラッパー（UTF-8固定、`core.quotepath=false`、引数配列渡しによるシェルインジェクション防止）。大量のオブジェクト読み出しは常駐 `git cat-file --batch` プロセスで行い、プロセス起動回数を抑える。
   - `ProcessTreeKiller`: Windows（`taskkill /T /F`）およびPOSIX（プロセスグループ `-pid` への `SIGTERM`/`SIGKILL`）を抽象化した子プロセスツリー終了機構。
-  - `ExternalLauncher`: 作業リポジトリまたは対象フォルダをOS既定ファイラー／外部エディタで開く機能。
+  - `ExternalLauncher`: 作業リポジトリまたは対象フォルダをOS既定ファイラー／外部エディタ／ターミナルで開く機能。ターミナルの既定の候補（Windows: `wt.exe` → `cmd.exe`、Linux: `x-terminal-emulator`）は `platform` を注入して選ぶ（`docs/specs/gui-views.md` 2.7）。
 
 ## 5. ソースコードディレクトリ構成
 

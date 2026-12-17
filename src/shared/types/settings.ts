@@ -2,6 +2,8 @@
 export interface ExternalToolSettings {
   /** 外部エディタのコマンド（`{path}` を対象パスに置き換える）。null は OS 既定のファイラー・アプリで開く。 */
   editorCommand: string | null;
+  /** ターミナルの起動コマンド（`{path}` を対象パスに置き換える）。null は OS 既定のターミナル。 */
+  terminalCommand: string | null;
 }
 
 /** 履歴グラフの列。 */
@@ -17,6 +19,8 @@ export interface UiPreferences {
   /** 列幅（px）。 */
   columnWidths: Record<HistoryColumn, number>;
   compareMode: CompareMode;
+  /** 履歴グラフにタグのラベルを表示する（既定 true）。 */
+  showTags: boolean;
 }
 
 /** MCP サーバーの設定（userData/mcp-settings.json、docs/specs/mcp-interface.md 3.1・3.2）。 */

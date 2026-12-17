@@ -234,6 +234,17 @@ export function registerRuleTools(server: McpServer, context: ToolContext): void
     },
   });
   registerTool(server, context, {
+    name: 'plan_search_paths',
+    title: '履歴内のパスの検索',
+    description:
+      '元の履歴（全参照）に一度でも現れたファイルのパスを検索する。query に * ? [ { を含む場合は削除ルールと同じ glob、' +
+      'それ以外は大小区別なしの部分一致。空ならすべて。削除ルール（rules_set_file_removals）の対象探しに使う。',
+    input: { query: z.string().default(''), limit: limitSchema(1000, 100) },
+    output: { paths: z.array(z.string()), total: z.number(), truncated: z.boolean() },
+    kind: 'read',
+    handler: (args) => controller.searchPaths({ query: args.query, limit: args.limit }),
+  });
+  registerTool(server, context, {
     name: 'verification_get',
     title: '検証設定の取得',
     description: '現在の検証設定（対象モード・タスク・掃除の方法・成功後の後片付け）を返す。',

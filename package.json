@@ -39,8 +39,6 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "diff": "^9.0.0",
     "picomatch": "^4.0.7",
-    "pinia": "^4.1.1",
-    "vue": "^3.5.47",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -63,6 +61,7 @@
     "globals": "^17.15.0",
     "happy-dom": "^21.0.4",
     "jscpd": "^5.4.3",
+    "pinia": "^4.1.1",
     "typedoc": "^0.28.20",
     "typedoc-plugin-markdown": "^4.14.1",
     "typescript": "~6.0.3",
@@ -70,6 +69,7 @@
     "vite": "^8.4.4",
     "vitest": "^5.1.2",
     "vitest-dedup": "^0.12.0",
+    "vue": "^3.5.47",
     "vue-eslint-parser": "^10.5.1",
     "vue-tsc": "^3.4.2"
   },

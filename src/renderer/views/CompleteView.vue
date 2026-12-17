@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { OpenTarget } from '@shared/types';
+import type { OpenTarget, OpenTool } from '@shared/types';
 import { computed, ref } from 'vue';
 import { call, errorMessage } from '../api';
 import HistoryCompare from '../components/HistoryCompare.vue';
@@ -43,7 +43,7 @@ const counts = computed(() => {
  * @param tool エディタまたはフォルダ
  * @returns 完了
  */
-async function openExternal(target: OpenTarget, tool: 'editor' | 'folder'): Promise<void> {
+async function openExternal(target: OpenTarget, tool: OpenTool): Promise<void> {
   openError.value = null;
   try {
     await call('external:open', target, tool);
@@ -121,6 +121,13 @@ async function copy(command: string): Promise<void> {
             @click="openExternal('outputRepo', 'folder')"
           >
             フォルダを開く
+          </button>
+          <button
+            type="button"
+            data-testid="open-terminal"
+            @click="openExternal('outputRepo', 'terminal')"
+          >
+            ターミナルで開く
           </button>
         </div>
       </section>
