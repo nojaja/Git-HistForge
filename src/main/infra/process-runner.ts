@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
 
 /**
  * 1. 処理名: 子プロセス実行オプション
@@ -14,6 +14,10 @@ export interface RunProcessOptions {
   timeoutMs?: number;
   /** 標準エラー出力を受け取るたびに呼ばれる（進捗表示用）。 */
   onStderr?: (chunk: Buffer) => void;
+  /** 中断シグナル。中断されると onAbort（省略時は SIGKILL）で子プロセスを終了させる。 */
+  signal?: AbortSignal;
+  /** 中断時の終了処理（プロセスツリーごと終了させる場合に指定する）。 */
+  onAbort?: (child: ChildProcess) => Promise<void>;
 }
 
 /** 子プロセスの実行結果。起動できなかった場合は spawn_error。 */
@@ -25,6 +29,8 @@ export type RunProcessResult =
       stdout: Buffer;
       stderr: Buffer;
       timedOut: boolean;
+      /** 中断シグナルにより終了させた。 */
+      aborted: boolean;
     }
   | { kind: 'spawn_error'; code: string | undefined; message: string };
 
@@ -60,6 +66,7 @@ export function runProcess(
             timedOut = true;
             child.kill('SIGKILL');
           }, options.timeoutMs);
+    const abort = watchAbort(child, options);
 
     child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk));
     child.stderr.on('data', (chunk: Buffer) => {
@@ -71,10 +78,12 @@ export function runProcess(
     });
     child.on('error', (error: NodeJS.ErrnoException) => {
       clearTimeout(timer);
+      abort.dispose();
       resolve({ kind: 'spawn_error', code: error.code, message: error.message });
     });
     child.on('close', (exitCode, signal) => {
       clearTimeout(timer);
+      abort.dispose();
       resolve({
         kind: 'exit',
         exitCode,
@@ -82,8 +91,40 @@ export function runProcess(
         stdout: Buffer.concat(stdout),
         stderr: Buffer.concat(stderr),
         timedOut,
+        aborted: abort.aborted(),
       });
     });
     child.stdin.end(options.input);
   });
+}
+
+/** 中断の監視。 */
+interface AbortWatch {
+  aborted(): boolean;
+  dispose(): void;
+}
+
+/**
+ * 1. 処理名: 中断の監視
+ * 2. 処理概要: 中断シグナルを監視し、中断されたら終了処理（省略時は SIGKILL）で子プロセスを終了させる。
+ *    開始前に中断済みなら直ちに終了させる。
+ * 3. 実装理由: 取り込み（clone）などの長い処理をユーザー操作でキャンセルできるようにするため。
+ * @param child 子プロセス
+ * @param options 実行オプション
+ * @returns 中断有無の参照と監視の解除
+ */
+function watchAbort(child: ChildProcess, options: RunProcessOptions): AbortWatch {
+  const { signal } = options;
+  let aborted = false;
+  const onAbort = (): void => {
+    aborted = true;
+    const kill = options.onAbort ?? (async (target: ChildProcess) => void target.kill('SIGKILL'));
+    kill(child).catch(() => child.kill('SIGKILL'));
+  };
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener('abort', onAbort, { once: true });
+  return {
+    aborted: () => aborted,
+    dispose: () => signal?.removeEventListener('abort', onAbort),
+  };
 }

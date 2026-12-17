@@ -4,6 +4,7 @@ export type * from './common';
 export type * from './environment';
 export type * from './execution-log';
 export { EXECUTION_LOG_RECORD_VERSION } from './execution-log';
+export type * from './plan';
 export type * from './recipe';
 export type * from './session';
 export { SESSION_SCHEMA_VERSION } from './session';

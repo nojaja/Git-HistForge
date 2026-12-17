@@ -4,6 +4,8 @@ import { runProcess } from '../../src/main/infra/process-runner';
 import { createTempDir } from '../helpers/temp-dir';
 
 const node = process.execPath;
+/** 終了しない子プロセスの引数。 */
+const HANG = ['-e', 'setInterval(() => {}, 1000)'];
 
 describe('runProcess（子プロセス実行）', () => {
   let temp: Awaited<ReturnType<typeof createTempDir>>;
@@ -42,9 +44,26 @@ describe('runProcess（子プロセス実行）', () => {
     expect(result.kind === 'exit' && result.stdout.toString()).toMatch(/\|yes$/);
   });
 
+  it('中断シグナルで終了処理を呼び、aborted を返す（開始前に中断済みなら起動直後に終了する）', async () => {
+    const controller = new AbortController();
+    const killed: number[] = [];
+    const running = runProcess(node, HANG, {
+      signal: controller.signal,
+      onAbort: async (child) => {
+        killed.push(child.pid ?? -1);
+        child.kill('SIGKILL');
+      },
+    });
+    setTimeout(() => controller.abort(), 200);
+    expect(await running).toMatchObject({ kind: 'exit', aborted: true, timedOut: false });
+    expect(killed).toHaveLength(1);
+    const already = await runProcess(node, HANG, { signal: AbortSignal.abort() });
+    expect(already).toMatchObject({ kind: 'exit', aborted: true });
+  });
+
   it('タイムアウトすると強制終了して timedOut を返す', async () => {
     const started = Date.now();
-    const result = await runProcess(node, ['-e', 'setInterval(() => {}, 1000)'], { timeoutMs: 300 });
+    const result = await runProcess(node, HANG, { timeoutMs: 300 });
     expect(result).toMatchObject({ kind: 'exit', timedOut: true });
     expect(Date.now() - started).toBeLessThan(10_000);
   });

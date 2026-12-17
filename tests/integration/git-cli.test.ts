@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CatFileBatch } from '../../src/main/infra/cat-file-batch';
-import { GitCli, GitCommandError, GitNotFoundError } from '../../src/main/infra/git-cli';
+import { GitAbortedError, GitCli, GitCommandError, GitNotFoundError } from '../../src/main/infra/git-cli';
 import { createTestRepo, type TestRepo } from '../helpers/git-repo';
 
 /** git の blob オブジェクト ID を計算する。 */
@@ -59,6 +59,20 @@ describe('GitCli（実 git CLI）', () => {
     await repo.commit({ 'README.md': 'changed\n' }, 'change');
     const result = await repo.git.run(['diff', '--quiet', 'HEAD~1', 'HEAD'], { cwd: repo.path, okExitCodes: [0, 1] });
     expect(result.exitCode).toBe(1);
+  });
+
+  it('中断シグナルで中断すると GitAbortedError（プロセスツリー終了処理を呼ぶ）', async () => {
+    const killed: number[] = [];
+    const git = new GitCli({
+      killTree: async (pid) => {
+        killed.push(pid);
+        process.kill(pid);
+      },
+    });
+    await expect(git.run(['--version'], { cwd: repo.path, signal: AbortSignal.abort() })).rejects.toBeInstanceOf(
+      GitAbortedError,
+    );
+    expect(killed).toHaveLength(1);
   });
 
   it('git が見つからない場合は GitNotFoundError', async () => {

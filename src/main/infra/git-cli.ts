@@ -1,4 +1,4 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
+import { type ChildProcess, type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { buildGitEnv } from './git-env';
 import { runProcess } from './process-runner';
 
@@ -19,6 +19,8 @@ export interface GitRunOptions {
   /** 成功として扱う終了コード（既定: [0]）。 */
   okExitCodes?: readonly number[];
   onStderr?: (chunk: Buffer) => void;
+  /** 中断シグナル（取り込みのキャンセル等）。中断時はプロセスツリーごと終了させる。 */
+  signal?: AbortSignal;
 }
 
 /**
@@ -85,6 +87,24 @@ export class GitNotFoundError extends Error {
 }
 
 /**
+ * 1. 処理名: git 中断エラー
+ * 2. 処理概要: 中断シグナルにより git を終了させたことを表す例外。
+ * 3. 実装理由: ユーザーによるキャンセルを失敗と区別して扱うため。
+ */
+export class GitAbortedError extends Error {
+  /**
+   * 1. 処理名: git 中断エラー生成
+   * 2. 処理概要: 中断した git の引数からエラーを生成する。
+   * 3. 実装理由: どの操作を中断したかを示すため。
+   * @param args git の引数
+   */
+  constructor(readonly args: readonly string[]) {
+    super(`git ${args[0] ?? ''} を中断しました`);
+    this.name = 'GitAbortedError';
+  }
+}
+
+/**
  * 1. 処理名: GitCli 生成オプション
  * 2. 処理概要: git 実行ファイルとベースの環境変数を指定する。
  * 3. 実装理由: テストや利用者設定で git のパスを差し替えられるようにするため。
@@ -92,6 +112,8 @@ export class GitNotFoundError extends Error {
 export interface GitCliOptions {
   gitExecutable?: string;
   baseEnv?: NodeJS.ProcessEnv;
+  /** 中断時にプロセスツリーを終了させる処理（省略時は git プロセスのみ SIGKILL）。 */
+  killTree?: (pid: number) => Promise<void>;
 }
 
 /**
@@ -103,6 +125,7 @@ export interface GitCliOptions {
 export class GitCli {
   readonly executable: string;
   private readonly baseEnv: NodeJS.ProcessEnv;
+  private readonly killTree: ((pid: number) => Promise<void>) | undefined;
 
   /**
    * 1. 処理名: GitCli 生成
@@ -113,6 +136,7 @@ export class GitCli {
   constructor(options: GitCliOptions = {}) {
     this.executable = options.gitExecutable ?? 'git';
     this.baseEnv = options.baseEnv ?? process.env;
+    this.killTree = options.killTree;
   }
 
   /**
@@ -130,11 +154,13 @@ export class GitCli {
       ...(options.input === undefined ? {} : { input: options.input }),
       ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
       ...(options.onStderr === undefined ? {} : { onStderr: options.onStderr }),
+      ...(options.signal === undefined ? {} : { signal: options.signal, onAbort: (child) => this.killChild(child) }),
     });
     if (result.kind === 'spawn_error') {
       throw new GitNotFoundError(this.executable, result.message);
     }
     const stderr = result.stderr.toString('utf8');
+    if (result.aborted) throw new GitAbortedError(args);
     const okExitCodes = options.okExitCodes ?? [0];
     if (result.timedOut || result.exitCode === null || !okExitCodes.includes(result.exitCode)) {
       throw new GitCommandError(args, options.cwd, result.exitCode, stderr, result.timedOut);
@@ -170,6 +196,17 @@ export class GitCli {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+  }
+
+  /**
+   * 1. 処理名: 中断時の子プロセス終了
+   * 2. 処理概要: プロセスツリー終了処理があればそれで、なければ git プロセスを SIGKILL で終了させる。
+   * 3. 実装理由: clone 中の git-remote-https 等の孫プロセスを残さないため（docs/architecture.md 第4節）。
+   * @param child 子プロセス
+   */
+  private async killChild(child: ChildProcess): Promise<void> {
+    if (this.killTree && child.pid !== undefined) await this.killTree(child.pid);
+    else child.kill('SIGKILL');
   }
 
   /**
