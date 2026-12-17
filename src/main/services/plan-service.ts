@@ -51,7 +51,7 @@ export interface PlanServiceDeps {
 }
 
 /** ミラーから読んだリポジトリの情報。 */
-interface RepositoryInfo {
+export interface RepositoryInfo {
   dag: Map<Sha, DagCommit>;
   refs: RefsSnapshot;
   refsByCommit: Map<Sha, string[]>;
@@ -156,6 +156,32 @@ export class PlanService {
       return { dag, refs, refsByCommit: indexRefsByCommit(refs) };
     })();
     return this.repository;
+  }
+
+  /**
+   * 1. 処理名: ミラーのリポジトリ情報
+   * 2. 処理概要: ソースミラーの DAG・参照スナップショット・コミット別の参照名を返す（初回のみ読み込む）。
+   * 3. 実装理由: 履歴グラフの表示に、計画と同じ DAG・参照を使うため。
+   * @returns リポジトリ情報
+   */
+  repositoryInfo(): Promise<RepositoryInfo> {
+    return this.loadRepository();
+  }
+
+  /**
+   * 1. 処理名: リプレイ順の算出
+   * 2. 処理概要: レシピの選択ブランチ（未知のブランチは除く）から、リプレイ計画と同じトポロジカル順を返す。
+   * 3. 実装理由: 履歴グラフの行順をリプレイ計画の逆順にそろえるため（docs/domain.md 6.1）。
+   * @param recipe 編集レシピ
+   * @returns 元コミットのトポロジカル順（親が先）
+   */
+  async order(recipe: RewriteRecipe): Promise<Sha[]> {
+    const repository = await this.loadRepository();
+    const tips = recipe.selectedBranches.flatMap((branch) => {
+      const tip = repository.refs.heads[branch];
+      return tip === undefined ? [] : [tip];
+    });
+    return topologicalSort(repository.dag, tips);
   }
 
   /**

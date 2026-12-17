@@ -1,17 +1,10 @@
-import type { IsoDateTime, SessionState } from '@shared/types';
+import type { RecentWorkspace } from '@shared/types';
 import { JsonFileError, readJsonFile, writeJsonAtomic } from './json-file';
+
+export type { RecentWorkspace };
 
 /** 最近のワークスペース一覧の上限件数（docs/architecture.md 3.2）。 */
 export const RECENT_WORKSPACES_LIMIT = 20;
-
-/** 最近のワークスペース（認証情報・編集レシピは保持しない）。 */
-export interface RecentWorkspace {
-  /** ワークスペースの絶対パス。 */
-  path: string;
-  state: SessionState;
-  progress: { confirmed: number; total: number } | null;
-  openedAt: IsoDateTime;
-}
 
 /**
  * 1. 処理名: 最近のワークスペース一覧

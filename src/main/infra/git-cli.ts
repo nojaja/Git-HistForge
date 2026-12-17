@@ -34,6 +34,13 @@ export interface GitRunResult {
   exitCode: number;
 }
 
+/** 外部起動用の git 呼び出し。 */
+export interface GitInvocation {
+  command: string;
+  args: string[];
+  env: NodeJS.ProcessEnv;
+}
+
 /**
  * 1. 処理名: git コマンド失敗エラー
  * 2. 処理概要: git が許容外の終了コードで終了した（またはタイムアウトした）ことを表す例外。
@@ -196,6 +203,17 @@ export class GitCli {
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+  }
+
+  /**
+   * 1. 処理名: 外部起動用の git 呼び出し
+   * 2. 処理概要: 共通の引数・環境変数を付けた git の実行ファイル・引数・環境変数を返す（実行はしない）。
+   * 3. 実装理由: `git difftool` のように、終了を待たずに切り離して起動するコマンドにも安全設定を適用するため。
+   * @param args git の引数
+   * @returns 実行ファイル・引数・環境変数
+   */
+  invocation(args: readonly string[]): GitInvocation {
+    return { command: this.executable, args: [...GIT_GLOBAL_ARGS, ...args], env: this.env() };
   }
 
   /**

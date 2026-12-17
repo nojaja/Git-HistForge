@@ -7,13 +7,11 @@ import {
   resolveTaskCommand,
   type VerificationEnvInput,
 } from '../domain/verification-run';
+import { CLEANUP_TASK_ID } from '../domain/verification-validation';
 import type { WorkspaceLayout } from '../domain/workspace-layout';
 import type { ExecutionLogger } from '../infra/execution-logger';
 import type { ProcessTreeKiller } from '../infra/process-tree-killer';
 import { runTask } from '../infra/task-runner';
-
-/** 成功後クリーンアップを検証失敗として報告するときのタスク ID。 */
-export const POST_SUCCESS_CLEANUP_TASK_ID = 'post-success-cleanup';
 
 /** 検証の実行結果。 */
 export type VerificationOutcome =
@@ -164,7 +162,7 @@ export class VerificationRunner {
     const cleanup = config.postSuccessCleanup;
     if (!cleanup) return Promise.resolve({ kind: 'passed' });
     const spec: CommandSpec = {
-      taskId: POST_SUCCESS_CLEANUP_TASK_ID,
+      taskId: CLEANUP_TASK_ID,
       taskName: '成功後クリーンアップ',
       command: cleanup.command,
       shell: cleanup.shell ?? defaultShell(this.deps.platform),

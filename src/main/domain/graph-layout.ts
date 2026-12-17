@@ -1,4 +1,6 @@
-import type { Sha } from '@shared/types';
+import type { GraphLayoutRow, GraphSegment, Sha } from '@shared/types';
+
+export type { GraphLayoutRow, GraphSegment };
 
 /**
  * 1. 処理名: グラフ入力行
@@ -9,28 +11,6 @@ export interface GraphInputRow {
   sha: Sha;
   parents: readonly Sha[];
   hasRefs?: boolean;
-}
-
-/** 行の上半分（上端 → 中央）または下半分（中央 → 下端）を通る線分。from / to はレーン番号。 */
-export interface GraphSegment {
-  half: 'top' | 'bottom';
-  from: number;
-  to: number;
-  color: number;
-}
-
-/**
- * 1. 処理名: グラフレイアウト行
- * 2. 処理概要: 1行分の描画データ（コミット点のレーン・色・種別と、行内で完結する線分）。
- * 3. 実装理由: 仮想スクロールで表示範囲の行だけを描画できるよう、行単位で完結させるため（docs/domain.md 6.2）。
- */
-export interface GraphLayoutRow {
-  /** コミット点のレーン（空欄行は null）。 */
-  lane: number | null;
-  color: number | null;
-  isMerge: boolean;
-  hasRefs: boolean;
-  segments: GraphSegment[];
 }
 
 /**

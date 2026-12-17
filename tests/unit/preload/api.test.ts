@@ -1,20 +1,62 @@
-import { IPC_CHANNELS } from '@shared/ipc';
+import { APP_EVENT_CHANNEL } from '@shared/ipc';
 import { describe, expect, it, vi } from 'vitest';
-import { createHistforgeApi } from '../../../src/preload/api';
+import { createHistforgeApi, type EventSource } from '../../../src/preload/api';
+
+/** 送った通知を購読者へ渡す偽の通知元。 */
+function createEventSource(): EventSource & { send(message: unknown): void } {
+  const listeners = new Set<(message: unknown) => void>();
+  return {
+    subscribe(channel, listener) {
+      expect(channel).toBe(APP_EVENT_CHANNEL);
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    send(message) {
+      for (const listener of listeners) listener(message);
+    },
+  };
+}
 
 describe('createHistforgeApi', () => {
-  it('env.getGitEnvironment は対応チャネルを invoke し、結果をそのまま返す', async () => {
+  it('契約にあるチャネルは invoke し、結果をそのまま返す', async () => {
     const result = { ok: true, value: { status: 'not_found', required: { major: 2, minor: 38, patch: 0 } } };
     const invoke = vi.fn().mockResolvedValue(result);
-    const api = createHistforgeApi(invoke);
+    const api = createHistforgeApi(invoke, createEventSource());
 
-    await expect(api.env.getGitEnvironment()).resolves.toBe(result);
-    expect(invoke).toHaveBeenCalledWith(IPC_CHANNELS.envGetGitEnvironment);
+    await expect(api.invoke('env:getGitEnvironment')).resolves.toBe(result);
+    await api.invoke('plan:save', {} as never, 3);
+    expect(invoke).toHaveBeenNthCalledWith(1, 'env:getGitEnvironment');
+    expect(invoke).toHaveBeenNthCalledWith(2, 'plan:save', {}, 3);
+  });
+
+  it('契約にないチャネルは invoke せずに拒否する', async () => {
+    const invoke = vi.fn();
+    const api = createHistforgeApi(invoke, createEventSource());
+
+    const invokeAny = api.invoke as (channel: string) => Promise<unknown>;
+    await expect(invokeAny('fs:readFile')).rejects.toThrow('許可されていないチャネル');
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('通知は名前で振り分け、解除後は届かない', () => {
+    const events = createEventSource();
+    const api = createHistforgeApi(vi.fn(), events);
+    const onLog = vi.fn();
+    const onSession = vi.fn();
+    const off = api.on('log', onLog);
+    api.on('session', onSession);
+
+    events.send({ name: 'log', payload: [] });
+    events.send({ name: 'session', payload: null });
+    events.send('broken');
+    off();
+    events.send({ name: 'log', payload: [] });
+
+    expect(onLog).toHaveBeenCalledTimes(1);
+    expect(onSession).toHaveBeenCalledWith(null);
   });
 
   it('公開する API は凍結されており改変できない', () => {
-    const api = createHistforgeApi(vi.fn());
-    expect(Object.isFrozen(api)).toBe(true);
-    expect(Object.isFrozen(api.env)).toBe(true);
+    expect(Object.isFrozen(createHistforgeApi(vi.fn(), createEventSource()))).toBe(true);
   });
 });

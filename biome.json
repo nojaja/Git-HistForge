@@ -6,7 +6,11 @@
 		"useIgnoreFile": true
 	},
 	"files": {
-		"includes": ["src/**", "test/**", "tests/**"]
+		"includes": [
+			"src/**",
+			"test/**",
+			"tests/**"
+		]
 	},
 	"formatter": {
 		"enabled": true,
@@ -38,5 +42,8 @@
 				"organizeImports": "on"
 			}
 		}
+	},
+	"html": {
+		"experimentalFullSupportEnabled": true
 	}
 }

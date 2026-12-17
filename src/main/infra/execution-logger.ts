@@ -1,6 +1,9 @@
 import { EXECUTION_LOG_RECORD_VERSION, type ExecutionLogEvent, type ExecutionLogRecord, type Sha } from '@shared/types';
 import { appendJsonl, readJsonl, repairJsonlTail } from './jsonl-file';
 
+/** 実行ログの追記を受け取るリスナー。 */
+export type LogListener = (record: ExecutionLogRecord) => void;
+
 /**
  * 1. 処理名: 実行ログ記録器
  * 2. 処理概要: `execution-log.jsonl` へ連番・時刻付きのレコードを追記する。追記は呼び出し順に直列化する。
@@ -8,6 +11,7 @@ import { appendJsonl, readJsonl, repairJsonlTail } from './jsonl-file';
  */
 export class ExecutionLogger {
   private queue: Promise<void> = Promise.resolve();
+  private readonly listeners = new Set<LogListener>();
 
   /**
    * 1. 処理名: 実行ログ記録器の生成
@@ -54,8 +58,21 @@ export class ExecutionLogger {
       ...(origSha === undefined ? {} : { origSha }),
       ...event,
     } as ExecutionLogRecord;
+    for (const listener of this.listeners) listener(record);
     const write = this.queue.then(() => appendJsonl(this.path, record));
     this.queue = write.catch(() => undefined);
     return write;
+  }
+
+  /**
+   * 1. 処理名: 追記の購読
+   * 2. 処理概要: 記録を追記するたびに呼ばれるリスナーを登録する。
+   * 3. 実装理由: git 操作・検証タスクの出力を画面のログビューアへ即時に流すため。
+   * @param listener 追記した記録を受け取るリスナー
+   * @returns 購読を解除する関数
+   */
+  subscribe(listener: LogListener): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
   }
 }

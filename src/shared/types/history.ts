@@ -1,0 +1,163 @@
+import type { GitRawDate, Sha } from './common';
+import type { RewriteRecipe } from './recipe';
+
+/** 行の上半分（上端 → 中央）または下半分（中央 → 下端）を通る線分。from / to はレーン番号。 */
+export interface GraphSegment {
+  half: 'top' | 'bottom';
+  from: number;
+  to: number;
+  color: number;
+}
+
+/**
+ * 1. 処理名: グラフレイアウト行
+ * 2. 処理概要: 1行分の描画データ（コミット点のレーン・色・種別と、行内で完結する線分）。
+ * 3. 実装理由: 仮想スクロールで表示範囲の行だけを描画できるよう、行単位で完結させるため（docs/domain.md 6.2）。
+ */
+export interface GraphLayoutRow {
+  /** コミット点のレーン（空欄行は null）。 */
+  lane: number | null;
+  color: number | null;
+  isMerge: boolean;
+  hasRefs: boolean;
+  segments: GraphSegment[];
+}
+
+/** 履歴比較の右側（編集後）に表示する内容（docs/specs/gui-views.md 2.5.2）。 */
+export type HistorySource = 'plan' | 'replay' | 'output';
+
+/** 履歴比較の左右。 */
+export type HistorySide = 'left' | 'right';
+
+/** 編集後の行の差分バッジ（docs/specs/gui-views.md 2.5.2）。 */
+export type ChangeBadge =
+  'deletions' | 'paths' | 'content' | 'metadata' | 'parents' | 'squash' | 'dropped' | 'non_merge' | 'manual';
+
+/** 編集後側の空欄行の理由。 */
+export type RowPlaceholder = 'squashed' | 'dropped' | 'pending';
+
+/** 履歴グラフの1行。 */
+export interface HistoryRow {
+  index: number;
+  /** 表示するコミット（空欄行は null）。予測グラフでは予測した新 SHA。 */
+  sha: Sha | null;
+  /** この行の元コミット（行揃えの基準）。独立表示の編集後側では対応する元コミットの先頭。 */
+  origSha: Sha | null;
+  placeholder: RowPlaceholder | null;
+  subject: string;
+  authorName: string;
+  /** Author 日時（UNIX 秒）。空欄行は null。 */
+  authorTime: number | null;
+  /** 参照ラベル（`refs/heads/` / `refs/tags/` を含む完全名）。 */
+  refs: string[];
+  layout: GraphLayoutRow;
+  badges: ChangeBadge[];
+  /** 反対側の対応行（なければ null）。 */
+  counterpart: number | null;
+}
+
+/** 履歴ビューを開く要求。 */
+export interface OpenHistoryRequest {
+  source: HistorySource;
+  mode: 'aligned' | 'independent';
+  /** 予測グラフに使う編集中のレシピ（source: 'plan' のみ。省略時は保存済みのレシピ）。 */
+  recipe?: RewriteRecipe;
+}
+
+/** 開いた履歴ビューの情報。 */
+export interface HistoryViewInfo {
+  viewId: number;
+  source: HistorySource;
+  mode: 'aligned' | 'independent';
+  left: { rowCount: number; laneCount: number };
+  right: { rowCount: number; laneCount: number };
+  /** 予測グラフを作れなかった理由（レシピにエラーがある等）。 */
+  predictionError: string | null;
+}
+
+/** 履歴ビューの行範囲の要求。 */
+export interface HistoryRowsRequest {
+  viewId: number;
+  side: HistorySide;
+  start: number;
+  count: number;
+}
+
+/** 履歴の検索条件（docs/specs/gui-views.md 2.5.1）。 */
+export interface HistorySearchRequest {
+  viewId: number;
+  side: HistorySide;
+  query: string;
+  regex: boolean;
+  caseSensitive: boolean;
+}
+
+/** 人物と日時。 */
+export interface PersonInfo {
+  name: string;
+  email: string;
+  date: GitRawDate;
+}
+
+/** 変更ファイル（親との差分、docs/specs/gui-views.md 2.5.3）。 */
+export interface FileChangeEntry {
+  /** A / M / D / R / T 等。 */
+  status: string;
+  path: string;
+  /** 改名元（R のみ）。 */
+  oldPath: string | null;
+  oldBlob: Sha | null;
+  newBlob: Sha | null;
+  /** 追加・削除行数（バイナリは null）。 */
+  added: number | null;
+  deleted: number | null;
+}
+
+/** コミット詳細。 */
+export interface CommitDetail {
+  sha: Sha;
+  parents: Sha[];
+  author: PersonInfo;
+  committer: PersonInfo;
+  message: string;
+  refs: string[];
+  /** 第1親（ルートは空ツリー）との差分。 */
+  files: FileChangeEntry[];
+}
+
+/** 元コミットと新コミットの対応比較（docs/specs/gui-views.md 2.5.3）。 */
+export interface Correspondence {
+  origSha: Sha;
+  /** 新コミット（予測・未処理・ドロップは null）。 */
+  newSha: Sha | null;
+  /** 予測（Dry-Run）に基づく。新オブジェクトがないため、メタデータ差分・本文差分は表示できない。 */
+  predicted: boolean;
+  metadata: Array<{ field: 'author' | 'committer' | 'message'; before: string; after: string }>;
+  /** 書き換えによって変化したファイル（元ツリーと新ツリーの差分）。 */
+  files: FileChangeEntry[];
+}
+
+/** 差分の片側（リポジトリ内の blob）。 */
+export interface DiffSide {
+  side: HistorySide;
+  blob: Sha | null;
+  path: string;
+}
+
+/** 読み取り専用差分の要求。 */
+export interface FileDiffRequest {
+  viewId: number;
+  before: DiffSide;
+  after: DiffSide;
+}
+
+/** 読み取り専用差分（docs/specs/gui-views.md 2.5.3）。 */
+export type FileDiff =
+  | { kind: 'text'; patch: string }
+  | {
+      kind: 'binary' | 'too_large';
+      oldSize: number | null;
+      newSize: number | null;
+      oldBlob: Sha | null;
+      newBlob: Sha | null;
+    };

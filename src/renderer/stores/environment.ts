@@ -23,7 +23,7 @@ export const useEnvironmentStore = defineStore('environment', () => {
     loading.value = true;
     error.value = null;
     try {
-      const result = await api.env.getGitEnvironment();
+      const result = await api.invoke('env:getGitEnvironment');
       if (result.ok) {
         git.value = result.value;
       } else {

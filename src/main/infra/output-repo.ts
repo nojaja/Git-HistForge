@@ -1,6 +1,6 @@
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import type { Sha } from '@shared/types';
+import type { Sha, WorktreeChange } from '@shared/types';
 import { EMPTY_TREE_SHA } from '../domain/git-object';
 import type { ManualMerge, MergeOutcome, TreeMerger } from '../domain/replay-planner';
 import { EMPTY_HOOKS_RELATIVE, type WorkspaceLayout } from '../domain/workspace-layout';
@@ -32,12 +32,7 @@ const SYNTHETIC_IDENTITY: Readonly<Record<string, string>> = Object.freeze({
   GIT_COMMITTER_DATE: '1700000000 +0000',
 });
 
-/** 作業ツリーの変更1件（`git status --porcelain` の1行）。 */
-export interface WorktreeChange {
-  /** インデックス側・作業ツリー側の状態（例: ` M`, `??`, `UU`）。 */
-  status: string;
-  path: string;
-}
+export type { WorktreeChange };
 
 /**
  * 1. 処理名: 出力リポジトリの初期化

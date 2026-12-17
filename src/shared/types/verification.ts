@@ -31,3 +31,23 @@ export interface VerificationConfig {
   cleanMode: 'fd' | 'fdx';
   postSuccessCleanup: { command: string; shell?: ShellKind } | null;
 }
+
+/** 検証設定のバリデーションエラー種別。 */
+export type VerificationIssueCode =
+  | 'DUPLICATE_TASK_ID'
+  | 'EMPTY_TASK_NAME'
+  | 'EMPTY_COMMAND'
+  | 'INVALID_TIMEOUT'
+  | 'INVALID_WORKING_DIR'
+  | 'INVALID_ENV_NAME'
+  | 'RESERVED_ENV_NAME'
+  | 'UNSUPPORTED_SHELL'
+  | 'INVALID_MANUAL_SELECTION';
+
+/** 検証設定のバリデーションエラー（保存を拒否する）。 */
+export interface VerificationIssue {
+  code: VerificationIssueCode;
+  /** 対象タスク。成功後クリーンアップは 'post-success-cleanup'、設定全体は省略。 */
+  taskId?: string;
+  message: string;
+}

@@ -1,4 +1,4 @@
-import type { HistforgeApi } from '@shared/ipc';
+import type { HistforgeApi, IpcResult } from '@shared/ipc';
 import type { GitEnvironment } from '@shared/types';
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,8 +12,10 @@ const okEnv: GitEnvironment = {
   required,
 };
 
-function fakeApi(impl: HistforgeApi['env']['getGitEnvironment']): HistforgeApi {
-  return { env: { getGitEnvironment: impl } };
+type GetEnv = () => Promise<IpcResult<GitEnvironment>>;
+
+function fakeApi(impl: GetEnv): HistforgeApi {
+  return { invoke: impl as HistforgeApi['invoke'], on: () => () => undefined };
 }
 
 describe('environment ストア', () => {
@@ -41,7 +43,7 @@ describe('environment ストア', () => {
 
   it('取得中は loading が true', async () => {
     const store = useEnvironmentStore();
-    let resolve!: (v: Awaited<ReturnType<HistforgeApi['env']['getGitEnvironment']>>) => void;
+    let resolve!: (v: IpcResult<GitEnvironment>) => void;
     const pending = store.load(fakeApi(() => new Promise((r) => (resolve = r))));
 
     expect(store.loading).toBe(true);

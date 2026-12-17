@@ -12,6 +12,9 @@ export interface TransitionOptions {
   note?: string;
 }
 
+/** セッションの変更を受け取るリスナー。 */
+export type SessionListener = (session: SessionFile) => void;
+
 /**
  * 1. 処理名: セッション保存器
  * 2. 処理概要: メモリ上の session.json を保持し、変更・状態遷移のたびにアトミック書き込みする。
@@ -20,6 +23,7 @@ export interface TransitionOptions {
  */
 export class SessionStore {
   private queue: Promise<unknown> = Promise.resolve();
+  private readonly listeners = new Set<SessionListener>();
 
   /**
    * 1. 処理名: セッション保存器の生成
@@ -56,6 +60,7 @@ export class SessionStore {
   save(): Promise<void> {
     return this.enqueue(async () => {
       await writeJsonAtomic(this.path, this.session);
+      this.notify();
     });
   }
 
@@ -71,6 +76,7 @@ export class SessionStore {
       const next = { ...change(this.session), updatedAt: this.now().toISOString() };
       await writeJsonAtomic(this.path, next);
       this.session = next;
+      this.notify();
       return next;
     });
   }
@@ -92,9 +98,37 @@ export class SessionStore {
       const next: SessionFile = { ...patched, state: to, stateChangedAt: at, updatedAt: at };
       await writeJsonAtomic(this.path, next);
       this.session = next;
+      this.notify();
       await this.logger.append({ kind: 'state', from, to, ...(options.note ? { note: options.note } : {}) });
       return next;
     });
+  }
+
+  /**
+   * 1. 処理名: 変更の購読
+   * 2. 処理概要: セッションを書き込むたびに呼ばれるリスナーを登録する。
+   * 3. 実装理由: 操作の入口（GUI・MCP）にかかわらず、状態の変化を画面へ通知するため。
+   * @param listener 書き込み後のセッションを受け取るリスナー
+   * @returns 購読を解除する関数
+   */
+  subscribe(listener: SessionListener): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /**
+   * 1. 処理名: 変更の通知
+   * 2. 処理概要: 登録されたリスナーへ現在のセッションを渡す。リスナーの例外は無視する。
+   * 3. 実装理由: 通知先の不具合で保存処理を失敗させないため。
+   */
+  private notify(): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(this.session);
+      } catch {
+        // 通知先の例外は保存結果に影響させない
+      }
+    }
   }
 
   /**

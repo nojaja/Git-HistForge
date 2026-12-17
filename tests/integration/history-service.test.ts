@@ -1,0 +1,156 @@
+import type { HistoryRow, HistorySide, HistoryViewInfo } from '@shared/types';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { HistoryService } from '../../src/main/services/history-service';
+import { PlanService } from '../../src/main/services/plan-service';
+import { createReplayFixture, type ReplayFixture } from '../helpers/replay-fixture';
+
+const SECRET = 'secret.key';
+const DELETE_SECRET = { id: 'del', enabled: true, kind: 'path' as const, pattern: SECRET };
+
+describe('HistoryService（docs/specs/gui-views.md 2.5）', () => {
+  let fixture: ReplayFixture;
+  let history: HistoryService;
+  const c: string[] = [];
+
+  beforeEach(async () => {
+    c.length = 0;
+    fixture = await createReplayFixture(async (repo) => {
+      c.push(await repo.commit({ 'app.txt': 'v1\n' }, 'init'));
+      c.push(await repo.commit({ [SECRET]: 'token\n', 'app.txt': 'v2\n' }, 'add key'));
+      await repo.run(['checkout', '-q', '-b', 'feature']);
+      c.push(await repo.commit({ [SECRET]: 'token2\n' }, 'only key'));
+      await repo.run(['checkout', '-q', 'main']);
+      c.push(await repo.commit({ 'app.txt': 'v3\n', 'bin.dat': Buffer.from([0, 1, 2]) }, 'third'));
+      await repo.run(['merge', '-q', '--no-ff', '-m', 'merge feature', 'feature']);
+      c.push(await repo.run(['rev-parse', 'HEAD']));
+      await repo.run(['tag', 'v1', c[3] as string]);
+    });
+    await fixture.saveRecipe({ deleteRules: [DELETE_SECRET] });
+    const plan = new PlanService({ git: fixture.source.git, workspace: fixture.workspace });
+    history = new HistoryService({
+      git: fixture.source.git,
+      workspace: fixture.workspace,
+      plan,
+      predict: (recipe) => plan.dryRun(recipe),
+    });
+  });
+
+  afterEach(async () => {
+    await history.close();
+    await fixture.cleanup();
+  });
+
+  const allRows = async (info: HistoryViewInfo, side: HistorySide): Promise<HistoryRow[]> =>
+    history.rows({ viewId: info.viewId, side, start: 0, count: info[side].rowCount });
+
+  /** 編集後グラフの形（件名・バッジ・参照・レーン）。 */
+  const shape = (rows: HistoryRow[]): unknown[] =>
+    rows.map((row) => [row.subject, row.placeholder, row.badges, row.refs, row.layout]);
+
+  it('予測（行揃え）: ドロップは空欄、参照は対応先へ移り、選択の対応行を持つ', async () => {
+    const info = await history.open({ source: 'plan', mode: 'aligned' });
+    expect(info.predictionError).toBeNull();
+    expect(info.left.rowCount).toBe(5);
+    expect(info.right.rowCount).toBe(5);
+    const left = await allRows(info, 'left');
+    const right = await allRows(info, 'right');
+    expect(left.map((row) => row.subject)).toEqual(['merge feature', 'third', 'only key', 'add key', 'init']);
+    expect(left[1]?.refs).toEqual(['refs/tags/v1']);
+    expect(left[0]?.refs).toContain('refs/heads/main');
+    // feature 側がすべてドロップされ、差分のなくなったマージも剪定される
+    expect(right[0]).toMatchObject({ sha: null, placeholder: 'dropped', badges: ['dropped'] });
+    expect(right[2]).toMatchObject({ sha: null, placeholder: 'dropped' });
+    expect(left.map((row) => row.counterpart)).toEqual([1, 1, 3, 3, 4]);
+    expect(right.map((row) => row.counterpart)).toEqual([null, 1, null, 3, 4]);
+    expect(right[3]?.badges).toContain('deletions');
+    expect(right[1]?.refs).toEqual(['refs/heads/main', 'refs/tags/v1']);
+    expect(right[3]?.refs).toEqual(['refs/heads/feature']);
+
+    const independent = await history.open({ source: 'plan', mode: 'independent' });
+    expect(independent.right.rowCount).toBe(3);
+    const leftIndependent = await allRows(independent, 'left');
+    expect(leftIndependent.map((row) => row.counterpart)).toEqual([0, 0, 1, 1, 2]);
+  });
+
+  it('レシピにエラーがあれば予測せず、右側は未処理の空欄とする', async () => {
+    const recipe = { ...fixture.workspace.store.current.recipe, selectedBranches: [] };
+    const info = await history.open({ source: 'plan', mode: 'aligned', recipe });
+    expect(info.predictionError).toContain('エラー');
+    expect(info.left.rowCount).toBe(0);
+  });
+
+  it('リプレイ前は未処理、完了後は予測グラフと同じ形になる', async () => {
+    const predicted = await history.open({ source: 'plan', mode: 'aligned' });
+    const before = await history.open({ source: 'replay', mode: 'aligned' });
+    expect((await allRows(before, 'right')).every((row) => row.placeholder === 'pending')).toBe(true);
+
+    await fixture.service.start();
+    await fixture.service.finalize();
+    const output = await history.open({ source: 'output', mode: 'aligned' });
+    const outputRight = await allRows(output, 'right');
+    expect(shape(outputRight)).toEqual(shape(await allRows(predicted, 'right')));
+    expect(outputRight[1]?.sha).toBe(await fixture.out(['rev-parse', 'main']));
+  });
+
+  it('詳細・2コミット比較・対応比較・差分を返す（完了後も元側はミラーから読める）', async () => {
+    await fixture.service.start();
+    await fixture.service.finalize();
+    const info = await history.open({ source: 'output', mode: 'aligned' });
+
+    const detail = await history.commitDetail(info.viewId, 'left', 3);
+    expect(detail).toMatchObject({ sha: c[1], author: { name: 'Test Author' }, message: 'add key\n' });
+    expect(detail?.files.map((file) => [file.status, file.path, file.added, file.deleted])).toEqual([
+      ['M', 'app.txt', 1, 1],
+      ['A', SECRET, 1, 0],
+    ]);
+    expect(await history.commitDetail(info.viewId, 'right', 2)).toBeNull();
+    expect((await history.compareRows(info.viewId, 'left', 4, 1)).map((file) => file.path)).toEqual([
+      'app.txt',
+      'bin.dat',
+      SECRET,
+    ]);
+
+    const correspondence = await history.correspondence(info.viewId, 3);
+    expect(correspondence?.metadata).toEqual([]);
+    expect(correspondence?.files).toEqual([expect.objectContaining({ status: 'D', path: SECRET, newBlob: null })]);
+    expect(await history.correspondence(info.viewId, 2)).toMatchObject({ newSha: null });
+
+    const appChange = detail?.files[0];
+    const diff = await history.fileDiff({
+      viewId: info.viewId,
+      before: { side: 'left', blob: appChange?.oldBlob ?? null, path: 'app.txt' },
+      after: { side: 'left', blob: appChange?.newBlob ?? null, path: 'app.txt' },
+    });
+    expect(diff.kind === 'text' && diff.patch).toContain('-v1\n+v2');
+    const binary = (await history.commitDetail(info.viewId, 'left', 1))?.files.find((file) => file.path === 'bin.dat');
+    expect(
+      await history.fileDiff({
+        viewId: info.viewId,
+        before: { side: 'left', blob: null, path: 'bin.dat' },
+        after: { side: 'left', blob: binary?.newBlob ?? null, path: 'bin.dat' },
+      }),
+    ).toMatchObject({ kind: 'binary', oldSize: null, newSize: 3 });
+    expect(history.repositoryFor(info.viewId, { side: 'right', blob: null, path: 'x' })).toBe(
+      fixture.workspace.layout.outputRepo,
+    );
+  });
+
+  it('検索: メッセージ・SHA 前方一致・参照名・正規表現', async () => {
+    const info = await history.open({ source: 'plan', mode: 'aligned' });
+    const search = (query: string, regex = false, caseSensitive = false) =>
+      history.search({ viewId: info.viewId, side: 'left', query, regex, caseSensitive });
+    expect(await search('KEY')).toEqual([2, 3]);
+    expect(await search('KEY', false, true)).toEqual([]);
+    expect(await search((c[0] as string).slice(0, 7))).toEqual([4]);
+    expect(await search('v1')).toEqual([1]);
+    expect(await search('^(init|third)$', true)).toEqual([]);
+    expect(await search('^(init|third)', true)).toEqual([1, 4]);
+    expect(await search('')).toEqual([]);
+  });
+
+  it('古いビュー ID は NOT_FOUND', async () => {
+    await expect(history.rows({ viewId: 999, side: 'left', start: 0, count: 1 })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+  });
+});

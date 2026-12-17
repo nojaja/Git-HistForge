@@ -41,6 +41,8 @@ export type ExecutionLogEvent =
       killedByUser: boolean;
       durationMs: number;
     }
+  /** MCP 経由の変更系操作（docs/specs/mcp-interface.md 第8節）。アクセストークンは記録しない。 */
+  | { kind: 'mcp_call'; tool: string; clientName: string; resultCode: string; argsSummary: string }
   | { kind: 'app'; level: 'info' | 'warn' | 'error'; message: string; data?: unknown };
 
 /** <workspace>/execution-log.jsonl の1行（docs/architecture.md 3.1）。 */
