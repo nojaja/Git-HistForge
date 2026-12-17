@@ -1,11 +1,16 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createPinia, setActivePinia } from 'pinia';
 import type { HistforgeApi } from '@shared/ipc';
 import type { GitEnvironment } from '@shared/types';
+import { createPinia, setActivePinia } from 'pinia';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useEnvironmentStore } from '../../../src/renderer/stores/environment';
 
 const required = { major: 2, minor: 38, patch: 0 };
-const okEnv: GitEnvironment = { status: 'ok', version: { major: 2, minor: 50, patch: 1 }, raw: 'git version 2.50.1', required };
+const okEnv: GitEnvironment = {
+  status: 'ok',
+  version: { major: 2, minor: 50, patch: 1 },
+  raw: 'git version 2.50.1',
+  required,
+};
 
 function fakeApi(impl: HistforgeApi['env']['getGitEnvironment']): HistforgeApi {
   return { env: { getGitEnvironment: impl } };

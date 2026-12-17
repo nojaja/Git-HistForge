@@ -108,6 +108,7 @@
     - 例外1（縮退マージ）: 2.2.1節により非マージ化したコミットは、差分ゼロであれば自動ドロップする。
     - 例外2（元から空のコミット）: 元から空だったコミットでも、**その親がドロップされた（または親がすべて除外された）場合**は自動ドロップする（[ADR 0003](adr/0003-history-rewrite-edge-case-rules.md)）。
     - ルートコミット（親なし）は、生成ツリーが空ツリーかつ元ツリーが空でない場合に自動ドロップし、`commitMap[C] = null` とする。
+    - Squash の統合結果: 統合後コミットにも同じ判定を適用する。差分ゼロなら（統合グループの全構成コミットが元から空だった場合を除き）自動ドロップし、グループの全構成コミットを統合後コミットの新親（なければ `null`）へ対応付ける。
   - **空コミットとして保持**: 設定切替時、`--allow-empty` 相当でコミットを保持する（縮退マージの親除去は行う）。
 
 ### 3.4 手動修正の後続への波及
@@ -120,7 +121,7 @@
 
 ### 3.5 履歴除去の保証（オブジェクトの完全除去）
 - リプレイ中、出力リポジトリはソースミラーの全オブジェクトを隠し参照名前空間 `refs/histforge/orig/*` として取り込む（`remote` 設定は作成しない）。
-- 最終化時に `refs/histforge/*` をすべて削除し、`git reflog expire --expire=now --all` および `git gc --prune=now` を実行して、新履歴から到達不能な旧オブジェクト（削除対象ファイルの blob、置換前の本文 blob 等）を物理削除する。
+- 最終化時に `refs/histforge/*` をすべて削除し、旧コミットを指しうる `FETCH_HEAD`・`ORIG_HEAD` も削除したうえで、`git reflog expire --expire=now --all` および `git gc --prune=now` を実行して、新履歴から到達不能な旧オブジェクト（削除対象ファイルの blob、置換前の本文 blob 等）を物理削除する。
 - 最終化後、**最初に変更されたコミット**（自身は書き換わり、書き換わった親を持たない元コミット）が `git cat-file -e` で存在しないことを検証し、結果を完了サマリ（`purgeVerified`）に記録する。
 
 ## 4. セッション状態遷移
@@ -146,15 +147,18 @@ stateDiagram-v2
     REPLAYING --> PAUSED_USER : ユーザー一時停止
     PAUSED_USER --> REPLAYING : 再開
 
-    REPLAYING --> FINALIZING : 全コミット完了・ブランチ/タグ反映
+    REPLAYING --> READY_TO_FINALIZE : 全コミット確定
+    READY_TO_FINALIZE --> FINALIZING : 最終化の実行（確認後）
     FINALIZING --> COMPLETED : origin未設定確認・完了
 
     PAUSED_CONFLICT --> ABORTED : セッション中止
     PAUSED_VERIFY_FAILED --> ABORTED : セッション中止
     PAUSED_USER --> ABORTED : セッション中止
+    READY_TO_FINALIZE --> ABORTED : セッション中止
 
     VERIFYING --> PAUSED_USER : ユーザー一時停止（実行中タスクを強制終了）
     FINALIZING --> FAILED : 最終化エラー（再実行可能）
+    FAILED --> FINALIZING : 最終化の再実行（最終化で失敗した場合のみ）
     ABORTED --> PLANNING : リセットして再計画
     FAILED --> PLANNING : リセットして再計画（ミラー作成済みの場合のみ）
 ```
@@ -163,6 +167,16 @@ stateDiagram-v2
 - **編集レシピの固定**: `REPLAYING` へ遷移した時点で `RewriteRecipe.revision` を `ReplayProgress.recipeRevision` に固定し、以降レシピは変更できない。一時停止中（`PAUSED_*`）に変更できるのは検証設定（`VerificationConfig`）のみとする。
 - **実行中の中止**: GUIの「中止」はまず実行中タスクを `ProcessTreeKiller` で終了して `PAUSED_USER` へ遷移し、確認ダイアログを経て `ABORTED` へ遷移する。
 - **リセットして再計画**: `ABORTED` / `FAILED` から、出力リポジトリ（`<repo-name>/`）・`commit-map.jsonl` を破棄・再初期化して `PLANNING` へ戻せる。`execution-log.jsonl` は追記のまま保持する。ミラー作成前に `FAILED` となった場合は再計画できず、ワークスペースの削除のみ提示する。
+- **最終化の開始**: 全コミットが確定すると `READY_TO_FINALIZE` で停止し、自動では最終化しない。ユーザーは履歴比較等で結果を確認し、明示操作（GUI は確認ダイアログ、MCP は `confirm: true`）で最終化を開始する。結果に問題があれば中止（`ABORTED`）して再計画できる。この状態ではレシピ・検証設定とも変更できない。
+- **失敗した段階の記録**: `FAILED` へ遷移するときは `lastError.stage`（`'initializing' | 'finalizing'`）に失敗した段階を記録する。最終化の再実行（`FAILED → FINALIZING`）は `stage: 'finalizing'` の場合のみ許可する。
+- **強制終了からの復旧**: ワークスペースを開いたときに保存されている状態が次のいずれかであれば、表に従って復旧する（`docs/specs/workspace-and-session.md` 3.4節）。
+
+  | 保存されていた状態 | 復旧後の状態 |
+  |---|---|
+  | `INITIALIZING` | `FAILED`（`stage: 'initializing'`、コード `INTERRUPTED`） |
+  | `REPLAYING` / `VERIFYING` | `PAUSED_USER`（未確定コミットの作業ツリーをクリーン化） |
+  | `FINALIZING` | `FAILED`（`stage: 'finalizing'`、コード `INTERRUPTED`。最終化の再実行で最初からやり直す） |
+
 - **最終化の冪等性**: `FINALIZING` の各手順（参照更新・タグ再作成・チェックアウト・隠し参照削除・gc・remote検証）は再実行しても同じ結果となるよう実装し、強制終了後の再開時は最終化を最初からやり直す。
 
 ## 5. 検証タスクへ注入する環境変数仕様
@@ -181,6 +195,7 @@ stateDiagram-v2
 | `HISTFORGE_ORIG_AUTHOR_EMAIL` | 元コミットのAuthorメール |
 | `HISTFORGE_REPLAY_INDEX` | 現在のリプレイ順番号（1始まり） |
 | `HISTFORGE_REPLAY_TOTAL` | リプレイ計画内の総コミット数 |
+
 ## 6. 履歴グラフのレイアウトと比較表示の規則
 
 GUI の履歴グラフ・履歴比較（`docs/specs/gui-views.md` 2.5節）の表示内容を決める純粋ロジック。Electron 非依存のドメイン関数（`src/main/domain/graph-layout.ts` 等）として実装し、ユニットテストで検証する。

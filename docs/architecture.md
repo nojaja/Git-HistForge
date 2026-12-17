@@ -93,7 +93,7 @@ type GitRawDate = string;   // コミットオブジェクトの生形式 "17000
 
 type SessionState = 'INITIALIZING' | 'PLANNING' | 'REPLAYING' | 'VERIFYING'
   | 'PAUSED_CONFLICT' | 'PAUSED_VERIFY_FAILED' | 'PAUSED_USER'
-  | 'FINALIZING' | 'COMPLETED' | 'ABORTED' | 'FAILED';
+  | 'READY_TO_FINALIZE' | 'FINALIZING' | 'COMPLETED' | 'ABORTED' | 'FAILED';
 ```
 
 #### `session.json`（`SessionFile`, `schemaVersion: 1`）
@@ -111,7 +111,7 @@ type SessionState = 'INITIALIZING' | 'PLANNING' | 'REPLAYING' | 'VERIFYING'
 | `verification` | `VerificationConfig` | `mode`、`manualSelection`、`tasks`、`cleanMode: 'fd' \| 'fdx'`（既定 `'fd'`）、`postSuccessCleanup` |
 | `replay` | `ReplayProgress \| null` | `recipeRevision`（開始時固定）、`totalCommits`、`confirmedCount`、開始・終了時刻、`current`（処理中コミット文脈: `origSha`, `replayIndex`, `phase: 'building' \| 'committed' \| 'verifying'`, `newSha`, `expectedHead`, `squashGroup`, `verifyAttempt`）、`pause`（`reason: 'conflict' \| 'verify_failed' \| 'user'` の判別ユニオン） |
 | `result` | `CompletionSummary \| null` | 完了時のみ。前後コミット数・ドロップ数・統合数・手動修正数・非マージ化数・付け替えタグ数・検証実行/スキップ数、`firstChangedCommits`、`refMap`（`{ ref, from, to }[]`）、`purgeVerified`、`remoteVerifiedEmpty` |
-| `lastError` | `SessionError \| null` | `code`, `message`, `stderr?`, `at` |
+| `lastError` | `SessionError \| null` | `code`, `message`, `stderr?`, `stage?: 'initializing' \| 'finalizing'`（`FAILED` へ遷移した段階）, `at` |
 
 #### `commit-map.jsonl`（`CommitMapRecord`, 1行1件）
 
@@ -214,10 +214,10 @@ git-histforge/
 ## 7. Git 実行環境の要件と既定設定
 
 - **必須バージョン**: `git` 2.38 以上（`git merge-tree --write-tree` による作業ツリー非依存の3-way合成に必要）。起動時とワークスペース作成前に `git --version` で判定し、未導入・バージョン不足の場合は次工程へ進ませない。
-- **全 git 実行に共通で付与する環境**: `GIT_TERMINAL_PROMPT=0`（認証プロンプトによるハング防止。GCM 等のGUI認証は従来どおり動作）、`GIT_OPTIONAL_LOCKS=0`（入力リポジトリの index 更新など読み取り時の書き込みを防止）、`-c core.quotepath=false`。
-- **出力リポジトリの初期設定**（`git init` 直後にローカル設定として書き込み、system / global 設定を上書きする）: `core.autocrlf=false`, `core.safecrlf=false`, `core.longpaths=true`（Windows）, `gc.auto=0`（リプレイ中の自動 gc 抑止）, `advice.detachedHead=false`。最終化で `gc.auto` 設定は削除する。
+- **全 git 実行に共通で付与する環境**: `GIT_TERMINAL_PROMPT=0`（認証プロンプトによるハング防止。GCM 等のGUI認証は従来どおり動作）、`GIT_OPTIONAL_LOCKS=0`（入力リポジトリの index 更新など読み取り時の書き込みを防止）、`GIT_NO_REPLACE_OBJECTS=1`（`refs/replace/*` による履歴の差し替えを無視し、実際のオブジェクトで処理する）、`GIT_LFS_SKIP_SMUDGE=1`（チェックアウト時の LFS 本体ダウンロードを防止）、`-c core.quotepath=false`。
+- **出力リポジトリの初期設定**（`git init` 直後にローカル設定として書き込み、system / global 設定を上書きする）: `core.autocrlf=false`, `core.safecrlf=false`, `core.longpaths=true`（Windows）, `gc.auto=0`（リプレイ中の自動 gc 抑止）, `advice.detachedHead=false`, `core.hooksPath`（空ディレクトリを指定し、global 設定の hook がチェックアウト時に実行されないようにする）。最終化で `gc.auto` 設定は削除する。
 - **ソースミラーからのオブジェクト取り込み**: `git fetch <.source-mirror の絶対パス> +refs/*:refs/histforge/orig/*` を用い、`remote` 設定は作成しない。最終化時の除去手順は `docs/domain.md` 3.5節に従う。
-- **オブジェクト書き込み**: blob は `git hash-object -w --stdin`、tree は `git mktree`、commit / tag は生オブジェクトを `git hash-object -t <type> -w --stdin` で書き込み、メタデータをバイト単位で保持する。
+- **オブジェクト書き込み**: blob は `git hash-object -w --stdin`、tree は `git mktree`、commit / tag は生オブジェクトを `git hash-object -t <type> -w --stdin` で書き込み、メタデータをバイト単位で保持する。新しい git は書き込むオブジェクトの形式を検査するため、元履歴に含まれる非標準な形式（タイムゾーン表記等）で拒否された場合に限り `--literally` を付けて再実行し、元のバイト列を保持する。
 - **プロセス終了**: タイムアウト・ユーザー中断時に孫プロセス（`npm` 配下のテストランナー等）が残留しないよう、`ProcessTreeKiller` を通じてツリーごと終了させる。
 
 ## 8. 履歴グラフ表示の処理方式

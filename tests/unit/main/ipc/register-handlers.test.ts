@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
 import { IPC_CHANNELS } from '@shared/ipc';
 import type { GitEnvironment } from '@shared/types';
-import { registerIpcHandlers, type IpcRegistrar } from '../../../../src/main/ipc/register-handlers';
+import { describe, expect, it } from 'vitest';
+import { type IpcRegistrar, registerIpcHandlers } from '../../../../src/main/ipc/register-handlers';
 
 type Listener = (event: unknown, ...args: unknown[]) => unknown;
 

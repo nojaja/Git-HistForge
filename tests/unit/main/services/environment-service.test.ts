@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createEnvironmentService } from '../../../../src/main/services/environment-service';
 import { MIN_GIT_VERSION } from '../../../../src/main/domain/git-version';
+import { createEnvironmentService } from '../../../../src/main/services/environment-service';
 
 describe('EnvironmentService', () => {
   it('git プローブの結果を GitEnvironment へ評価して返す', async () => {

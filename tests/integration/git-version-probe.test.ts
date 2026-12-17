@@ -1,5 +1,5 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { probeGitVersion } from '../../src/main/infra/git-version-probe';
 import { createEnvironmentService } from '../../src/main/services/environment-service';
 import { createTempDir } from '../helpers/temp-dir';

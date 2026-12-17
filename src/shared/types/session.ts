@@ -13,6 +13,7 @@ export type SessionState =
   | 'PAUSED_CONFLICT'
   | 'PAUSED_VERIFY_FAILED'
   | 'PAUSED_USER'
+  | 'READY_TO_FINALIZE'
   | 'FINALIZING'
   | 'COMPLETED'
   | 'ABORTED'
@@ -145,6 +146,9 @@ export interface CompletionSummary {
   remoteVerifiedEmpty: boolean;
 }
 
+/** `FAILED` へ遷移した段階。最終化の再実行可否の判定に使う。 */
+export type FailureStage = 'initializing' | 'finalizing';
+
 /**
  * 1. 処理名: セッションエラー情報
  * 2. 処理概要: セッション処理中に発生したエラーのコード・メッセージ・標準エラー出力・発生時刻の定義。
@@ -154,6 +158,8 @@ export interface SessionError {
   code: string;
   message: string;
   stderr?: string;
+  /** `FAILED` へ遷移した段階（docs/domain.md 4.1）。 */
+  stage?: FailureStage;
   at: IsoDateTime;
 }
 

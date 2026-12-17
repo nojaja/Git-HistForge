@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it } from 'vitest';
 import { mount } from '@vue/test-utils';
-import { createPinia, setActivePinia, type Pinia } from 'pinia';
+import { createPinia, type Pinia, setActivePinia } from 'pinia';
+import { beforeEach, describe, expect, it } from 'vitest';
 import EnvironmentStatusBar from '../../../src/renderer/components/EnvironmentStatusBar.vue';
 import { useEnvironmentStore } from '../../../src/renderer/stores/environment';
 
@@ -24,14 +24,24 @@ describe('EnvironmentStatusBar', () => {
   });
 
   it('ok なら検出バージョンを表示する', () => {
-    useEnvironmentStore().git = { status: 'ok', version: { major: 2, minor: 50, patch: 1 }, raw: 'git version 2.50.1.windows.1', required };
+    useEnvironmentStore().git = {
+      status: 'ok',
+      version: { major: 2, minor: 50, patch: 1 },
+      raw: 'git version 2.50.1.windows.1',
+      required,
+    };
     const wrapper = mountBar();
     expect(wrapper.text()).toContain('git 2.50.1');
     expect(wrapper.get('[data-testid="git-status"]').attributes('data-status')).toBe('ok');
   });
 
   it('unsupported なら検出バージョンと必要バージョンを示す', () => {
-    useEnvironmentStore().git = { status: 'unsupported', version: { major: 2, minor: 30, patch: 0 }, raw: 'git version 2.30.0', required };
+    useEnvironmentStore().git = {
+      status: 'unsupported',
+      version: { major: 2, minor: 30, patch: 0 },
+      raw: 'git version 2.30.0',
+      required,
+    };
     const wrapper = mountBar();
     expect(wrapper.text()).toContain('2.30.0');
     expect(wrapper.text()).toContain('2.38.0 以上');

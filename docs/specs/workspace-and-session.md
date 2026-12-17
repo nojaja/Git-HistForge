@@ -48,8 +48,8 @@
   - Plan画面で編集レシピを保存・変更した時
   - リプレイ開始・一時停止・再開・完了時
 - 1コミット処理完了ごとに `commit-map.jsonl` へ1レコード追記する。
-- アプリ再起動後、スタート画面の「最近のワークスペース」または「ワークスペースフォルダを開く」から `session.json` を読み込み、前回の状態（`PLANNING`, `PAUSED_VERIFY_FAILED`, `PAUSED_CONFLICT`, `PAUSED_USER`, `COMPLETED`）をそのまま復元する。
-- 強制終了（`REPLAYING` / `VERIFYING` のまま終了）したセッションを開いた場合は、最後に確定済みの `commit-map.jsonl` 地点を検出し、未確定コミットの作業ツリーをクリーン化した上で `PAUSED_USER` 状態として安全に再開できるようにする。
+- アプリ再起動後、スタート画面の「最近のワークスペース」または「ワークスペースフォルダを開く」から `session.json` を読み込み、前回の状態（`PLANNING`, `PAUSED_VERIFY_FAILED`, `PAUSED_CONFLICT`, `PAUSED_USER`, `READY_TO_FINALIZE`, `COMPLETED`, `ABORTED`, `FAILED`）をそのまま復元する。
+- 強制終了（`REPLAYING` / `VERIFYING` のまま終了）したセッションを開いた場合は、最後に確定済みの `commit-map.jsonl` 地点を検出し、未確定コミットの作業ツリーをクリーン化した上で `PAUSED_USER` 状態として安全に再開できるようにする。`INITIALIZING` / `FINALIZING` のまま終了したセッションは `FAILED` として開く（`docs/domain.md` 4.1節）。
 
 ## 4. 受入条件
 

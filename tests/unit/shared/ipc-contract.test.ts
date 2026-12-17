@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
 import { IPC_CHANNELS } from '@shared/ipc';
+import { describe, expect, it } from 'vitest';
 
 describe('IPC 契約', () => {
   const channels = Object.values(IPC_CHANNELS);

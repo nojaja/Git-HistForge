@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
-  MIN_GIT_VERSION,
   compareSemVer,
   evaluateGitProbe,
   formatSemVer,
   isSupportedGitVersion,
+  MIN_GIT_VERSION,
   parseGitVersion,
 } from '../../../../src/main/domain/git-version';
 

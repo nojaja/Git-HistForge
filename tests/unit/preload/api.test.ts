@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS } from '@shared/ipc';
+import { describe, expect, it, vi } from 'vitest';
 import { createHistforgeApi } from '../../../src/preload/api';
 
 describe('createHistforgeApi', () => {

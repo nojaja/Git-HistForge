@@ -96,12 +96,12 @@
 | ツール | 主な入力 | 出力・動作 |
 |---|---|---|
 | `replay_start` | なし | リプレイを開始してすぐ戻る（第5.2節） |
-| `replay_wait` | `until: 'paused' \| 'finished' \| 'any_change'`, `timeoutMs` | 指定の状態になるかタイムアウトまで待ち、その時点の状態を返す。`timeoutMs` の上限は 300000 |
+| `replay_wait` | `until: 'paused' \| 'finished' \| 'any_change'`, `timeoutMs` | 指定の状態になるかタイムアウトまで待ち、その時点の状態を返す。`finished` は `READY_TO_FINALIZE`・`COMPLETED`・`ABORTED`・`FAILED` のいずれか。`timeoutMs` の上限は 300000 |
 | `replay_pause` | なし | 一時停止（実行中タスクは強制終了） |
 | `replay_resume` | なし | `PAUSED_CONFLICT` / `PAUSED_USER` からの続行。作業ツリーの手動修正を取り込んで確定する |
 | `replay_retry_verification` | なし | `PAUSED_VERIFY_FAILED` で、手動修正を反映して再コミット・再検証する |
 | `replay_skip_verification` | `confirm` | 検証を飛ばして続行する（明示操作のため `confirm: true` 必須） |
-| `replay_abort` | `confirm` | セッションを中止して `ABORTED` へ遷移する（`confirm: true` 必須） |
+| `replay_abort` | `confirm` | セッションを中止して `ABORTED` へ遷移する（`confirm: true` 必須）。実行中に呼んだ場合は、GUI と同様に実行中タスクを終了して `PAUSED_USER` を経由する |
 | `pause_get_details` | なし | 一時停止中の詳細: 停止理由、対象コミット、作業ツリーの絶対パス、コンフリクトファイル・変更ファイル一覧、失敗タスクのログ末尾 |
 | `log_get` | `afterSeq?`, `limit`, `types?` | 実行ログ（`execution-log.jsonl`）の範囲取得 |
 
@@ -118,7 +118,7 @@
 
 | ツール | 主な入力 | 出力・動作 |
 |---|---|---|
-| `session_finalize` | `confirm` | 最終化（参照の確定・旧オブジェクトの除去、`docs/domain.md` 3.5節）。取り消せないため `confirm: true` 必須 |
+| `session_finalize` | `confirm` | 最終化（参照の確定・旧オブジェクトの除去、`docs/domain.md` 3.5節）。`READY_TO_FINALIZE`、または最終化で失敗した `FAILED`（`lastError.stage: 'finalizing'`）でのみ実行できる。取り消せないため `confirm: true` 必須 |
 | `completion_get_summary` | なし | 完了サマリ（`CompletionSummary`）と出力リポジトリのパス、手動確認コマンド |
 
 ## 5. 実行制御
