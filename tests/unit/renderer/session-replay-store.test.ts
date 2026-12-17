@@ -133,7 +133,14 @@ describe('replay ストア', () => {
   });
 
   it('ログは通知で追記され、上限を超えた古いものを捨てる', async () => {
-    const record = (message: string): ExecutionLogRecord => ({ v: 1, seq: 0, kind: 'app', level: 'info', message, at: AT });
+    const record = (message: string): ExecutionLogRecord => ({
+      v: 1,
+      seq: 0,
+      kind: 'app',
+      level: 'info',
+      message,
+      at: AT,
+    });
     const api = createFakeApi({ 'log:read': () => Array.from({ length: LOG_LIMIT }, () => record('m')) });
     setApi(api);
     const store = useReplayStore();

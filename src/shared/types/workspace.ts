@@ -40,6 +40,8 @@ export interface CreateWorkspaceRequest {
   parentDir: string;
   workspaceName: string;
   repoDirName?: string;
+  /** 初期レシピで書き換え対象にするブランチ（省略時はすべて）。 */
+  branches?: string[];
 }
 
 /** レシピの検証エラー（画面表示用）。 */

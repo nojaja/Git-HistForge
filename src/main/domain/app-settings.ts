@@ -1,6 +1,12 @@
-import type { CompareMode, ExternalToolSettings, HistoryColumn, UiPreferences } from '@shared/types';
+import type { CompareMode, ExternalToolSettings, HistoryColumn, McpSettings, UiPreferences } from '@shared/types';
 
 /** 列幅の下限・上限（px）。 */
+/** MCP サーバーの既定ポート（docs/specs/mcp-interface.md 3.1）。 */
+export const DEFAULT_MCP_PORT = 47390;
+
+/** アクセストークンとして受け付ける形式（256 bit を base64url で表したもの）。 */
+const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+
 const MIN_COLUMN_WIDTH = 40;
 const MAX_COLUMN_WIDTH = 2000;
 
@@ -85,5 +91,33 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
     },
     columnWidths: normalizeWidths(record['columnWidths']),
     compareMode: (mode === 'independent' ? 'independent' : 'aligned') satisfies CompareMode,
+  };
+}
+
+/**
+ * 1. 処理名: ポート番号の判定
+ * 2. 処理概要: 待ち受けに使える TCP ポート番号（1024〜65535 の整数）かを判定する。
+ * 3. 実装理由: 特権ポートや範囲外の値で待ち受けを試みないため。
+ * @param value 値
+ * @returns 使えるポート番号なら true
+ */
+export function isValidMcpPort(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1024 && value <= 65535;
+}
+
+/**
+ * 1. 処理名: MCP 設定の正規化
+ * 2. 処理概要: 保存値を検査し、不正な項目は既定値（無効・既定ポート・トークンなし）にする。
+ * 3. 実装理由: 手で編集された設定や古い形式の設定でも、安全側（無効）で起動するため。
+ * @param value 読み込んだ値（ファイルがなければ undefined）
+ * @returns MCP 設定
+ */
+export function normalizeMcpSettings(value: unknown): McpSettings {
+  const record = asRecord(value);
+  const token = record['token'];
+  return {
+    enabled: asBoolean(record['enabled'], false),
+    port: isValidMcpPort(record['port']) ? record['port'] : DEFAULT_MCP_PORT,
+    token: typeof token === 'string' && TOKEN_PATTERN.test(token) ? token : null,
   };
 }

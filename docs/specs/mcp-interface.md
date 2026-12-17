@@ -54,7 +54,7 @@
 |---|---|---|
 | `get_git_environment` | なし | 検出した git のバージョンと可否（GUI の環境ステータスバーと同じ） |
 | `workspace_list_recent` | なし | 最近のワークスペース一覧（`recent-workspaces.json` の内容） |
-| `workspace_create` | `sourceUri`, `parentDir`, `name`, `branches?` | ワークスペースを作成して取り込みを開始する。取り込みは長時間処理（第5.2節） |
+| `workspace_create` | `sourceUri`, `parentDir`, `name`, `branches?` | ワークスペースを作成して取り込みを開始する。取り込みは長時間処理（第5.2節）で、フォルダを作り取り込みを始めた時点でワークスペースのパスを返す。`branches` は編集対象ブランチの初期選択で、取り込んだリポジトリに無い名前は除外して実行ログへ警告を残す（1つも残らない場合と省略時は全ブランチ） |
 | `workspace_open` | `path` | 既存ワークスペースを開き、GUI の表示も切り替える |
 | `session_get` | なし | 状態・進捗・一時停止情報・直近エラー（`session.json` の要約） |
 
@@ -80,7 +80,7 @@
 | ツール | 主な入力 | 出力・動作 |
 |---|---|---|
 | `plan_dry_run` | なし | Dry-Run の集計（影響コミット数、ルール別ヒット件数、ドロップ予定、縮退マージ・警告一覧）。Plan 画面の影響プレビューと同じ内容 |
-| `plan_get_affected_commits` | `offset`, `limit`, `filter?` | 影響を受けるコミットの一覧（範囲指定） |
+| `plan_get_affected_commits` | `offset`, `limit`, `filter?` | 影響を受けるコミットの一覧（範囲指定）。`filter` は `affected`（既定: 変更・ドロップ・Squash の対象）/ `all` / `direct`（ルールが直接ヒット）/ `propagated`（親の書き換えのみで変わる）/ `dropped` / `squashed` |
 
 ### 4.4 検証設定
 
@@ -96,7 +96,7 @@
 | ツール | 主な入力 | 出力・動作 |
 |---|---|---|
 | `replay_start` | なし | リプレイを開始してすぐ戻る（第5.2節） |
-| `replay_wait` | `until: 'paused' \| 'finished' \| 'any_change'`, `timeoutMs` | 指定の状態になるかタイムアウトまで待ち、その時点の状態を返す。`finished` は `READY_TO_FINALIZE`・`COMPLETED`・`ABORTED`・`FAILED` のいずれか。`timeoutMs` の上限は 300000 |
+| `replay_wait` | `until: 'paused' \| 'finished' \| 'any_change'`, `timeoutMs` | 指定の状態になるかタイムアウトまで待ち、その時点の状態を返す。`finished` は `READY_TO_FINALIZE`・`COMPLETED`・`ABORTED`・`FAILED` のいずれか。`paused` は `PAUSED_*` に加えて `finished` の状態でも待ち終える。`any_change` は状態・処理済みコミット数・ワークスペースの開閉のいずれかが変わった時点で終える。ワークスペースが閉じられた場合とタイムアウトは「未到達」として現在の状態を返す。`timeoutMs` の上限は 300000 |
 | `replay_pause` | なし | 一時停止（実行中タスクは強制終了） |
 | `replay_resume` | `force?` | `PAUSED_CONFLICT` / `PAUSED_USER` からの続行。`PAUSED_CONFLICT` では作業ツリーの手動修正を取り込んで確定する。コンフリクトマーカーが残る場合は `CONFLICT_UNRESOLVED`（`force: true` で強制確定）。パス衝突の候補ファイルが残る場合は `force` でも拒否する |
 | `replay_retry_verification` | `files?`, `edit?` | `PAUSED_VERIFY_FAILED` で、手動修正を反映して再コミット・再検証する。`files` で取り込むファイルを限定でき（省略時はすべて）、`edit` でメッセージ・日時などのメタデータを同時に編集できる。取り込まなかった変更は破棄される |
@@ -105,17 +105,17 @@
 | `replay_reset_to_planning` | `confirm` | `ABORTED` / `FAILED` から出力リポジトリを作り直して `PLANNING` へ戻す（`confirm: true` 必須） |
 | `replay_skip_verification` | `confirm` | 検証を飛ばして続行する（明示操作のため `confirm: true` 必須） |
 | `replay_abort` | `confirm` | セッションを中止して `ABORTED` へ遷移する（`confirm: true` 必須）。実行中に呼んだ場合は、GUI と同様に実行中タスクを終了して `PAUSED_USER` を経由する |
-| `pause_get_details` | なし | 一時停止中の詳細: 停止理由、対象コミット、作業ツリーの絶対パス、コンフリクトファイル・変更ファイル一覧、失敗タスクのログ末尾 |
-| `log_get` | `afterSeq?`, `limit`, `types?` | 実行ログ（`execution-log.jsonl`）の範囲取得 |
+| `pause_get_details` | なし | 一時停止中の詳細: 停止理由、対象コミット、作業ツリーの絶対パス、コンフリクトファイル・変更ファイル一覧、失敗タスクの最後の実行の出力（末尾 100 行） |
+| `log_get` | `afterSeq?`, `limit`, `types?` | 実行ログ（`execution-log.jsonl`）の範囲取得。`afterSeq` を指定するとその連番より後を先頭から `limit` 件、省略時は末尾の `limit` 件を返す（`limit` は既定 200・上限 1000）。`types` でイベント種別を絞り込む |
 
 ### 4.6 履歴参照（読み取り専用）
 
 | ツール | 主な入力 | 出力・動作 |
 |---|---|---|
-| `history_graph_get` | `side: 'source' \| 'output' \| 'predicted'`, `offset`, `limit` | 履歴グラフの行（コミット情報・参照ラベル）。レーンの描画データは返さない |
-| `history_compare_get` | `offset`, `limit` | 行揃えの対応関係と差分バッジ（`docs/domain.md` 6.3節） |
+| `history_graph_get` | `side: 'source' \| 'output' \| 'predicted'`, `offset`, `limit` | 履歴グラフの行（コミット情報・参照ラベル）。レーンの描画データは返さない。`source` は元リポジトリ、`output` は出力リポジトリ（完了後）、`predicted` は現在のレシピによる予測（Plan 画面の右側と同じ） |
+| `history_compare_get` | `offset`, `limit` | 行揃えの対応関係と差分バッジ（`docs/domain.md` 6.3節）。右側はセッション状態に応じて、`PLANNING` / `INITIALIZING` では予測、`COMPLETED` では出力リポジトリ、それ以外ではリプレイの進行状況とする |
 | `commit_get` | `side`, `sha` | コミット詳細と変更ファイル一覧 |
-| `diff_get` | `from: { side, sha }`, `to: { side, sha }`, `path?` | 読み取り専用の unified diff。巨大ファイル・バイナリの扱いは GUI と同じ（`docs/architecture.md` 第8節） |
+| `diff_get` | `from: { side, sha }`, `to: { side, sha }`, `path?` | 読み取り専用の unified diff。巨大ファイル・バイナリの扱いは GUI と同じ（`docs/architecture.md` 第8節）。`path` 省略時は全変更ファイルを返すが、本文差分を含めるのは先頭 50 ファイルまでとし、総数と省略の有無を返す。`path` は改名元のパスでも指定できる |
 
 ### 4.7 完了
 
@@ -135,8 +135,9 @@
 
 ### 5.2 長時間処理
 
-- `workspace_create`・`replay_start`・`session_finalize` は処理を開始した時点で戻り、完了は待たない。
-- 進捗は `session_get` / `replay_wait` で取得する。クライアントが MCP の進捗トークンを指定した場合は、処理済みコミット数・総数を進捗通知としても送る。
+- `workspace_create`・`replay_start`・`replay_resume`・`replay_retry_verification`・`replay_rerun_verification`・`replay_skip_verification`・`session_finalize` は処理を開始した時点（セッション状態が遷移した時点。それより先に終われば終了時点）で戻り、完了は待たない。開始前に失敗した場合はそのエラーを返し、開始後の失敗はセッションの状態・直近エラーと実行ログに残る。
+- `replay_pause`・`replay_recover_head`・`replay_abort`・`replay_reset_to_planning` は短時間で終わるため、完了まで待って結果を返す。
+- 進捗は `session_get` / `replay_wait` で取得する。`replay_wait` の呼び出しでクライアントが MCP の進捗トークンを指定した場合は、待機中に処理済みコミット数が増えるたびに、処理済みコミット数・総数を進捗通知として送る。
 - クライアントの切断は処理を止めない（GUI からも同じ処理を見ているため）。中断は `replay_pause` / `replay_abort` の明示操作でのみ行う。
 
 ### 5.3 確認フラグ
@@ -153,11 +154,13 @@
 ## 7. 応答形式とエラー
 
 - 成功時は、構造化データ（MCP の `structuredContent`）と、同じ内容の JSON テキストを返す。各ツールの出力スキーマを宣言する。
-- 失敗時はツール結果を `isError: true` とし、`{ code, message, details? }` を返す。
+- 失敗時はツール結果を `isError: true` とし、`{ code, message, details? }` を JSON テキストで返す（失敗時は `structuredContent` を返さない）。
+- 入力スキーマ違反（型・必須項目・未知のプロパティ）は、ツールの処理に入る前に MCP SDK が検出し、SDK 既定の形式（`isError: true` と `Input validation error: ...` で始まるテキスト）で返す。`{ code }` の JSON にはならない。
+- 内部のエラー種別を下表のコードへ対応付けた場合は、元の種別を `details.cause`、元の詳細を `details.info` に入れる（例: 編集できない状態は `INVALID_STATE`、検証設定・URI・名前の誤りは `INVALID_ARGUMENT`）。`INVALID_STATE` の `details` には現在の状態（`state`）と、判明している場合は許可される状態（`allowed`）を含める。
 
 | コード | 意味 |
 |---|---|
-| `INVALID_ARGUMENT` | 入力スキーマ違反・ルールのバリデーションエラー |
+| `INVALID_ARGUMENT` | ルール・検証設定・ポートなどのバリデーションエラー（入力スキーマ違反は上記の SDK 形式） |
 | `NO_ACTIVE_WORKSPACE` | ワークスペースを開いていない |
 | `INVALID_STATE` | 現在のセッション状態では実行できない |
 | `REVISION_CONFLICT` | `baseRevision` が現在の revision と一致しない |
@@ -175,7 +178,7 @@
 
 ## 8. 記録
 
-- MCP 経由の変更系操作は、実行ログへ `mcp_call` イベントとして記録する（ツール名・クライアント名・結果コード。`confirm` 等の引数の要約を含め、トークンは含めない）。
+- MCP 経由の変更系操作は、実行ログへ `mcp_call` イベントとして記録する（ツール名・クライアント名・結果コード。`confirm` 等の引数の要約を含め、トークンは含めない）。引数の要約は `名前=値` の列挙で、文字列は 40 文字、配列は件数、全体は 200 文字で切り詰める。参照系のツールは記録しない。
 - GUI のステータスバーに MCP の状態（無効 / 待ち受け中 / 接続中のクライアント数 / ポート使用中エラー）を表示する（`docs/specs/gui-views.md`）。
 
 ## 9. 受入条件

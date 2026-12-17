@@ -10,6 +10,7 @@ import { createProcessTreeKiller } from '../../src/main/infra/process-tree-kille
 import { SettingsFile } from '../../src/main/infra/settings-file';
 import { AppController, AppError } from '../../src/main/services/app-controller';
 import { createTestRepo, type TestRepo } from '../helpers/git-repo';
+import { inRepoTask, NODE } from '../helpers/replay-fixture';
 import { createTempDir } from '../helpers/temp-dir';
 import { createWorkspaceService } from '../helpers/workspace-fixture';
 
@@ -189,6 +190,32 @@ describe('AppController', () => {
     await writeFile(join(temp.path, EDITOR_JSON), '{broken');
     await expect(controller.externalTools()).rejects.toMatchObject({ code: 'PARSE_ERROR' });
   });
+
+  it('長時間の操作は開始で戻り、実行中の中止は一時停止を経て ABORTED になる', async () => {
+    const view = await create();
+    await controller.saveVerification({
+      ...view.session.verification,
+      mode: 'all_commits',
+      tasks: [inRepoTask('hang', `${NODE} -e "setTimeout(() => {}, 60000)"`)],
+    });
+    await controller.startReplay({ kind: 'start' });
+    expect(['REPLAYING', 'VERIFYING']).toContain(controller.currentView()?.session.state);
+    await controller.runReplay({ kind: 'abort' });
+    expect(controller.currentView()?.session.state).toBe('ABORTED');
+    await expect(controller.startReplay({ kind: 'start' })).rejects.toMatchObject({ code: 'INVALID_STATE' });
+  }, 60_000);
+
+  it('取り込みは開始で戻り、取り込み中のワークスペースを示す', async () => {
+    const root = await controller.startCreateWorkspace({
+      sourceUri: source.path,
+      parentDir: temp.path,
+      workspaceName: 'ws',
+      repoDirName: 'out',
+    });
+    expect(root).toBe(join(temp.path, 'ws'));
+    await vi.waitFor(() => expect(controller.currentView()?.session.state).toBe('PLANNING'), { timeout: 30_000 });
+    expect(controller.importingWorkspace()).toBeNull();
+  }, 60_000);
 
   it('取り込み中は二重に作成できず、中断できる', async () => {
     const pending = create();

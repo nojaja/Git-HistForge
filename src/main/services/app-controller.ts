@@ -2,6 +2,7 @@ import type { AppEventName, AppEvents } from '@shared/ipc';
 import type {
   CreateWorkspaceRequest,
   DryRunResult,
+  ExecutionLogEvent,
   ExecutionLogRecord,
   ExternalToolSettings,
   FileDiffRequest,
@@ -25,7 +26,9 @@ import type { ProcessTreeKiller } from '../infra/process-tree-killer';
 import type { RecentWorkspaces } from '../infra/recent-workspaces';
 import type { SettingsFile } from '../infra/settings-file';
 import { HistoryService } from './history-service';
+import { OperationQueue, type QueuedOperation } from './operation-queue';
 import { PlanService } from './plan-service';
+import { executeReplayCommand, type ReplayCommand } from './replay-commands';
 import { ReplayService } from './replay-service';
 import type { OpenedWorkspace, WorkspaceService } from './workspace-service';
 
@@ -76,6 +79,9 @@ export interface AppControllerDeps {
   logFlushMs?: number;
 }
 
+/** 開いているワークスペースの変化を受け取る関数（閉じた場合は null）。 */
+export type SessionViewListener = (view: SessionView | null) => void;
+
 /** 開いているワークスペースと、それに結び付いたサービス。 */
 interface ActiveWorkspace {
   opened: OpenedWorkspace;
@@ -121,6 +127,13 @@ export class AppController {
   private pendingLogs: ExecutionLogRecord[] = [];
   private logTimer: NodeJS.Timeout | null = null;
   private lastDryRun: { key: string; result: Promise<DryRunResult> } | null = null;
+  private readonly queue = new OperationQueue();
+  private readonly sessionListeners = new Set<SessionViewListener>();
+  private importingPath: string | null = null;
+  /** 実行中のリプレイ操作の完了（実行中の中止で、一時停止を待つために使う）。 */
+  private runningReplay: Promise<void> | null = null;
+  /** セッションの変化の通知回数（表示データのキャッシュを捨てる判定に使う）。 */
+  private sessionChanges = 0;
 
   /**
    * 1. 処理名: アプリ操作の入口の生成
@@ -147,21 +160,73 @@ export class AppController {
    * @param request 作成の要求
    * @returns 表示用セッション情報
    */
-  async createWorkspace(request: CreateWorkspaceRequest): Promise<SessionView> {
-    if (this.importAbort) throw new AppError('BUSY', '取り込みを実行中です');
-    const abort = new AbortController();
-    this.importAbort = abort;
-    try {
-      await this.closeWorkspace();
-      const opened = await this.deps.workspaces.create({
-        ...request,
-        signal: abort.signal,
-        onProgress: (text) => this.deps.emit('importProgress', text),
-      });
-      return this.activate(opened);
-    } finally {
-      this.importAbort = null;
-    }
+  createWorkspace(request: CreateWorkspaceRequest): Promise<SessionView> {
+    return this.launchCreate(request).done;
+  }
+
+  /**
+   * 1. 処理名: ワークスペース作成の開始
+   * 2. 処理概要: 入力を確認してワークスペースのフォルダを作り、取り込みを始めた時点で作成先のパスを返す。
+   *    取り込みは続けて実行し、完了するとワークスペースを開いた状態にする（失敗は実行ログと最近の一覧に残る）。
+   * 3. 実装理由: MCP の workspace_create は長時間の取り込みを待たずに戻るため（docs/specs/mcp-interface.md 5.2）。
+   * @param request 作成の要求
+   * @returns 作成先のワークスペースのパス
+   */
+  async startCreateWorkspace(request: CreateWorkspaceRequest): Promise<string> {
+    const operation = this.launchCreate(request);
+    operation.done.catch(() => undefined);
+    await operation.started;
+    return this.importingPath ?? (await operation.done).paths.root;
+  }
+
+  /**
+   * 1. 処理名: 取り込み中のワークスペース
+   * 2. 処理概要: 取り込み中ならそのワークスペースのパスを返す（なければ null）。
+   * 3. 実装理由: 取り込み中（まだ開いていない）の状態を MCP の session_get で返すため。
+   * @returns 取り込み中のワークスペースのパス
+   */
+  importingWorkspace(): string | null {
+    return this.importingPath;
+  }
+
+  /**
+   * 1. 処理名: ワークスペース作成のキュー投入
+   * 2. 処理概要: 取り込み中でなければ、開いているワークスペースを閉じて新しいワークスペースを作る操作をキューに入れる。
+   *    フォルダを作って取り込みを始めた時点で順番を譲る。
+   * 3. 実装理由: 取り込みの間も一時停止以外の変更操作や参照を受け付けるため（取り込み中の切り替えは BUSY）。
+   * @param request 作成の要求
+   * @returns 開始と完了の通知
+   */
+  private launchCreate(request: CreateWorkspaceRequest): QueuedOperation<SessionView> {
+    this.assertNotImporting();
+    let markStarted: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    return this.queue.launch(
+      async () => {
+        this.assertNotImporting();
+        const abort = new AbortController();
+        this.importAbort = abort;
+        try {
+          await this.closeActive();
+          const opened = await this.deps.workspaces.create({
+            ...request,
+            signal: abort.signal,
+            onProgress: (text) => this.deps.emit('importProgress', text),
+            onStarted: (root) => {
+              this.importingPath = root;
+              markStarted();
+            },
+          });
+          return this.activate(opened);
+        } finally {
+          this.importAbort = null;
+          this.importingPath = null;
+        }
+      },
+      () => started,
+    );
   }
 
   /**
@@ -180,9 +245,21 @@ export class AppController {
    * @param path ワークスペースのパス
    * @returns 表示用セッション情報
    */
-  async openWorkspace(path: string): Promise<SessionView> {
-    await this.closeWorkspace();
-    return this.activate(await this.deps.workspaces.open(path));
+  openWorkspace(path: string): Promise<SessionView> {
+    return this.queue.run(async () => {
+      this.assertNotImporting();
+      await this.closeActive();
+      return this.activate(await this.deps.workspaces.open(path));
+    });
+  }
+
+  /**
+   * 1. 処理名: 取り込み中の拒否
+   * 2. 処理概要: 取り込みの実行中なら BUSY とする。
+   * 3. 実装理由: 取り込み中にワークスペースを切り替えて取り込みを放り出さないため。
+   */
+  private assertNotImporting(): void {
+    if (this.importAbort) throw new AppError('BUSY', '取り込みを実行中です');
   }
 
   /**
@@ -199,8 +276,19 @@ export class AppController {
    * 1. 処理名: ワークスペースを閉じる
    * 2. 処理概要: 実行中でなければ、リプレイの実行環境を片付けて閉じる。
    * 3. 実装理由: 実行中の処理を途中で放り出さないため。
+   * @returns 完了
    */
-  async closeWorkspace(): Promise<void> {
+  closeWorkspace(): Promise<void> {
+    return this.queue.run(() => this.closeActive());
+  }
+
+  /**
+   * 1. 処理名: 開いているワークスペースを閉じる（キューの中から）
+   * 2. 処理概要: 実行中でなければ、リプレイの実行環境を片付けて閉じる。
+   * 3. 実装理由: 作成・切り替えの操作の中から、キューを二重に待たずに閉じるため。
+   * @returns 完了
+   */
+  private async closeActive(): Promise<void> {
     const active = this.active;
     if (!active) return;
     if (isBusyState(active.opened.store.current.state))
@@ -210,7 +298,7 @@ export class AppController {
     await active.history.close();
     this.flushLogs();
     this.active = null;
-    this.deps.emit('session', null);
+    this.publishSession(null);
   }
 
   /**
@@ -218,10 +306,13 @@ export class AppController {
    * 2. 処理概要: 初期化に失敗したワークスペースを削除する。開いている場合は先に閉じる。
    * 3. 実装理由: 取り込み失敗で残ったフォルダを片付けるため。
    * @param path ワークスペースのパス
+   * @returns 完了
    */
-  async discardWorkspace(path: string): Promise<void> {
-    if (this.active?.opened.layout.root === path) await this.closeWorkspace();
-    await this.deps.workspaces.discard(path);
+  discardWorkspace(path: string): Promise<void> {
+    return this.queue.run(async () => {
+      if (this.active?.opened.layout.root === path) await this.closeActive();
+      await this.deps.workspaces.discard(path);
+    });
   }
 
   /**
@@ -245,7 +336,22 @@ export class AppController {
    * @returns 保存したレシピ
    */
   saveRecipe(recipe: RewriteRecipe, baseRevision: number): Promise<RewriteRecipe> {
-    return this.require().plan.saveRecipe(recipe, baseRevision);
+    return this.queue.run(() => this.require().plan.saveRecipe(recipe, baseRevision));
+  }
+
+  /**
+   * 1. 処理名: レシピの一部変更
+   * 2. 処理概要: 保存済みのレシピに変更を加え、版数を確認して保存する。
+   * 3. 実装理由: MCP のルール設定ツールが、対象の項目だけを丸ごと置き換えるため（docs/specs/mcp-interface.md 4.2）。
+   * @param baseRevision 呼び出し側が最後に読んだ版数
+   * @param change 変更
+   * @returns 保存したレシピ
+   */
+  updateRecipe(baseRevision: number, change: (recipe: RewriteRecipe) => RewriteRecipe): Promise<RewriteRecipe> {
+    return this.queue.run(() => {
+      const { plan, opened } = this.require();
+      return plan.saveRecipe(change(structuredClone(opened.store.current.recipe)), baseRevision);
+    });
   }
 
   /**
@@ -285,7 +391,18 @@ export class AppController {
    * @param config 検証設定
    * @returns 保存した検証設定
    */
-  async saveVerification(config: VerificationConfig): Promise<VerificationConfig> {
+  saveVerification(config: VerificationConfig): Promise<VerificationConfig> {
+    return this.queue.run(() => this.writeVerification(config));
+  }
+
+  /**
+   * 1. 処理名: 検証設定の書き込み
+   * 2. 処理概要: 編集できる状態で、問題のない検証設定を保存する。
+   * 3. 実装理由: 検証設定の保存をキューの中で行うため。
+   * @param config 検証設定
+   * @returns 保存した検証設定
+   */
+  private async writeVerification(config: VerificationConfig): Promise<VerificationConfig> {
     const { store } = this.require().opened;
     if (!isVerificationEditable(store.current.state))
       throw new AppError('NOT_EDITABLE', `状態 ${store.current.state} では検証設定を変更できません`);
@@ -303,6 +420,104 @@ export class AppController {
    */
   replay(): ReplayService {
     return this.require().replay;
+  }
+
+  /**
+   * 1. 処理名: リプレイ操作の実行
+   * 2. 処理概要: リプレイ操作をキューで実行し、完了（一時停止・全コミット確定・失敗）まで待つ。
+   * 3. 実装理由: GUI の操作ボタンが結果（エラーを含む）を受け取るため。
+   * @param command 操作
+   * @returns 完了
+   */
+  runReplay(command: ReplayCommand): Promise<void> {
+    return this.launchReplay(command).done;
+  }
+
+  /**
+   * 1. 処理名: リプレイ操作の開始
+   * 2. 処理概要: リプレイ操作をキューで実行し、状態が遷移した（処理が始まった）時点か完了の早い方で戻る。
+   *    開始後の失敗は実行ログへ記録する（状態・直近エラーは session.json に残る）。
+   * 3. 実装理由: MCP は長時間処理の完了を待たずに戻り、進捗は session_get / replay_wait で取るため
+   *    （docs/specs/mcp-interface.md 5.2）。
+   * @param command 操作
+   * @returns 開始（開始前の失敗は拒否）
+   */
+  async startReplay(command: ReplayCommand): Promise<void> {
+    const operation = this.launchReplay(command);
+    const logger = this.require().opened.logger;
+    operation.done.catch(async (error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      await logger.append({ kind: 'app', level: 'error', message: `${command.kind} に失敗しました: ${message}` });
+    });
+    await operation.started;
+  }
+
+  /**
+   * 1. 処理名: リプレイ操作のキュー投入
+   * 2. 処理概要: 操作をキューに入れ、状態の遷移を開始の合図とする。実行中の中止は、一時停止を求めて実行中の操作の
+   *    終了を待ってから中止する。
+   * 3. 実装理由: 実行中の中止はまずタスクを終了して PAUSED_USER を経由する規則（docs/domain.md 4.1、mcp-interface.md 4.5）のため。
+   * @param command 操作
+   * @returns 開始と完了の通知
+   */
+  private launchReplay(command: ReplayCommand): QueuedOperation<void> {
+    const operation = this.queue.launch(
+      async () => {
+        const { replay, opened } = this.require();
+        if (command.kind === 'abort' && isBusyState(opened.store.current.state)) {
+          replay.requestPause();
+          await this.runningReplay?.catch(() => undefined);
+        }
+        const running = executeReplayCommand(replay, command);
+        this.runningReplay = running;
+        try {
+          await running;
+        } finally {
+          if (this.runningReplay === running) this.runningReplay = null;
+        }
+      },
+      () => this.nextStateChange(),
+    );
+    return operation;
+  }
+
+  /**
+   * 1. 処理名: セッションの変化の購読
+   * 2. 処理概要: 開いているワークスペースの変化（状態・進捗・閉じたこと）を受け取る関数を登録する。
+   * 3. 実装理由: MCP の replay_wait が状態の変化を待つため。
+   * @param listener 受け取る関数
+   * @returns 登録の解除
+   */
+  onSession(listener: SessionViewListener): () => void {
+    this.sessionListeners.add(listener);
+    return () => this.sessionListeners.delete(listener);
+  }
+
+  /**
+   * 1. 処理名: セッションの版
+   * 2. 処理概要: セッションの変化（開閉・保存）を通知した回数を返す。
+   * 3. 実装理由: 同じ版の間は、セッションから作った表示データ（履歴ビュー）を使い回せるようにするため。
+   * @returns 通知した回数
+   */
+  sessionVersion(): number {
+    return this.sessionChanges;
+  }
+
+  /**
+   * 1. 処理名: 次の状態遷移
+   * 2. 処理概要: 開いているワークスペースの状態が今と変わった（または閉じた）時点で解決する Promise を返す。
+   * 3. 実装理由: 長時間処理が始まったことを、状態の遷移で判定するため。
+   * @returns 状態遷移で解決する Promise
+   */
+  nextStateChange(): Promise<void> {
+    const initial = this.active?.opened.store.current.state ?? null;
+    return new Promise((resolve) => {
+      const off = this.onSession((view) => {
+        if ((view?.session.state ?? null) === initial) return;
+        off();
+        resolve();
+      });
+    });
   }
 
   /**
@@ -345,7 +560,7 @@ export class AppController {
    * @returns 完了
    */
   retry(request: RetryRequest): Promise<void> {
-    return this.replay().retryWithChanges({ files: request.files, edit: request.edit });
+    return this.runReplay({ kind: 'retry', files: request.files, edit: request.edit });
   }
 
   /**
@@ -366,8 +581,29 @@ export class AppController {
    * @returns 実行ログ（古い順）
    */
   async readLog(limit: number): Promise<ExecutionLogRecord[]> {
+    return (await this.readAllLogs()).slice(-Math.max(0, limit));
+  }
+
+  /**
+   * 1. 処理名: 実行ログの全件読み込み
+   * 2. 処理概要: 開いているワークスペースの実行ログをすべて返す。
+   * 3. 実装理由: MCP の log_get・pause_get_details が連番や種類で絞り込むため。
+   * @returns 実行ログ（古い順）
+   */
+  async readAllLogs(): Promise<ExecutionLogRecord[]> {
     const { records } = await readJsonl<ExecutionLogRecord>(this.require().opened.layout.executionLog);
-    return records.slice(-Math.max(0, limit));
+    return records;
+  }
+
+  /**
+   * 1. 処理名: 実行ログへの記録
+   * 2. 処理概要: 開いているワークスペースの実行ログへ1件追記する（開いていなければ何もしない）。
+   * 3. 実装理由: MCP 経由の変更操作を mcp_call として記録するため（docs/specs/mcp-interface.md 第8節）。
+   * @param event 記録する内容
+   * @returns 完了
+   */
+  async appendLog(event: ExecutionLogEvent): Promise<void> {
+    await this.active?.opened.logger.append(event);
   }
 
   /**
@@ -454,7 +690,7 @@ export class AppController {
    */
   private activate(opened: OpenedWorkspace): SessionView {
     const { git, killer, platform, now, newId } = this.deps;
-    const unsubscribeSession = opened.store.subscribe(() => this.deps.emit('session', toSessionView(opened)));
+    const unsubscribeSession = opened.store.subscribe(() => this.publishSession(toSessionView(opened)));
     const unsubscribeLog = opened.logger.subscribe((record) => this.queueLog(record));
     const plan = new PlanService({ git, workspace: opened });
     this.lastDryRun = null;
@@ -469,8 +705,20 @@ export class AppController {
       },
     };
     const view = toSessionView(opened);
-    this.deps.emit('session', view);
+    this.publishSession(view);
     return view;
+  }
+
+  /**
+   * 1. 処理名: セッションの変化の通知
+   * 2. 処理概要: 画面への通知と、購読している関数（MCP の待機など）への通知を行う。
+   * 3. 実装理由: 操作の入口が GUI か MCP かにかかわらず、同じ変化を届けるため。
+   * @param view 開いているワークスペース（閉じた場合は null）
+   */
+  private publishSession(view: SessionView | null): void {
+    this.sessionChanges++;
+    this.deps.emit('session', view);
+    for (const listener of [...this.sessionListeners]) listener(view);
   }
 
   /**

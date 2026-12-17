@@ -425,6 +425,8 @@ export class ReplayService {
   async finalize(): Promise<void> {
     await this.exclusive(async () => {
       this.expectState('READY_TO_FINALIZE', 'FAILED');
+      if (this.session.state === 'FAILED' && this.session.lastError?.stage !== 'finalizing')
+        throw new ReplayError('INVALID_STATE', '最終化で失敗したセッションだけを最終化し直せます');
       const { git, workspace } = this.deps;
       const { store, layout, logger } = workspace;
       await this.closeRuntime();

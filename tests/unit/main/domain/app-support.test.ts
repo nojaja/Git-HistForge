@@ -2,7 +2,9 @@ import type { VerificationConfig, VerificationTask } from '@shared/types';
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_COLUMN_WIDTHS,
+  DEFAULT_MCP_PORT,
   normalizeExternalToolSettings,
+  normalizeMcpSettings,
   normalizeUiPreferences,
 } from '../../../../src/main/domain/app-settings';
 import { buildEditorCommand, splitCommandLine } from '../../../../src/main/domain/command-line';
@@ -64,6 +66,39 @@ describe('設定の正規化', () => {
     expect(normalized.visibleColumns).toEqual({ date: false, author: true, commit: true });
     expect(normalized.columnWidths).toEqual({ description: 480, date: 40, author: 2000, commit: 121 });
     expect(normalized.compareMode).toBe('independent');
+  });
+
+  it.each<[string, unknown, { enabled: boolean; port: number; token: string | null }]>([
+    ['ファイルなしは無効・既定ポート', undefined, { enabled: false, port: DEFAULT_MCP_PORT, token: null }],
+    [
+      '正しい値は保つ',
+      { enabled: true, port: 50000, token: 'x'.repeat(43) },
+      {
+        enabled: true,
+        port: 50000,
+        token: 'x'.repeat(43),
+      },
+    ],
+    [
+      '範囲外のポートと形式違いのトークンは既定へ',
+      { enabled: 'yes', port: 80, token: 'short' },
+      {
+        enabled: false,
+        port: DEFAULT_MCP_PORT,
+        token: null,
+      },
+    ],
+    [
+      '小数のポートは既定へ',
+      { enabled: true, port: 50000.5, token: null },
+      {
+        enabled: true,
+        port: DEFAULT_MCP_PORT,
+        token: null,
+      },
+    ],
+  ])('MCP 設定: %s', (_name, value, expected) => {
+    expect(normalizeMcpSettings(value)).toEqual(expected);
   });
 });
 

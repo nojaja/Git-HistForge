@@ -6,6 +6,7 @@ import {
   type IpcResult,
   type IpcReturn,
 } from '@shared/ipc';
+import type { McpSettings, McpSettingsUpdate, McpStatus } from '@shared/types';
 import type { AppController } from '../services/app-controller';
 import type { EnvironmentService } from '../services/environment-service';
 
@@ -32,6 +33,16 @@ export interface IpcServices {
   controller: AppController;
   /** フォルダ選択ダイアログ（キャンセル時は null）。 */
   selectDirectory: (title: string) => Promise<string | null>;
+  /** MCP サーバーの設定と状態（mcp 層には依存せず、必要な操作だけを受け取る）。 */
+  mcp: McpControl;
+}
+
+/** 画面から行う MCP サーバーの操作。 */
+export interface McpControl {
+  settings(): Promise<McpSettings>;
+  update(update: McpSettingsUpdate): Promise<McpSettings>;
+  regenerateToken(): Promise<McpSettings>;
+  status(): McpStatus;
 }
 
 /** 例外から読み取る種別・詳細。 */
@@ -96,18 +107,18 @@ export function createIpcHandlers(services: IpcServices): IpcHandlers {
     'plan:dryRun': (recipe) => controller.dryRun(recipe),
     'verification:validate': (config) => controller.validateVerification(config),
     'verification:save': (config) => controller.saveVerification(config),
-    'replay:start': () => controller.replay().start(),
-    'replay:resume': () => controller.replay().resume(),
+    'replay:start': () => controller.runReplay({ kind: 'start' }),
+    'replay:resume': () => controller.runReplay({ kind: 'resume' }),
     'replay:pause': () => controller.replay().requestPause(),
     'replay:retry': (request) => controller.retry(request),
-    'replay:rerun': () => controller.replay().rerunVerification(),
-    'replay:skip': () => controller.replay().skipVerification(),
-    'replay:resolve': (force) => controller.replay().resolveConflict({ force }),
-    'replay:recoverHead': () => controller.replay().recoverHead(),
+    'replay:rerun': () => controller.runReplay({ kind: 'rerun' }),
+    'replay:skip': () => controller.runReplay({ kind: 'skip' }),
+    'replay:resolve': (force) => controller.runReplay({ kind: 'resolve', force }),
+    'replay:recoverHead': () => controller.runReplay({ kind: 'recoverHead' }),
     'replay:changes': () => controller.worktreeChanges(),
-    'replay:abort': () => controller.replay().abort(),
-    'replay:reset': () => controller.replay().resetToPlanning(),
-    'replay:finalize': () => controller.replay().finalize(),
+    'replay:abort': () => controller.runReplay({ kind: 'abort' }),
+    'replay:reset': () => controller.runReplay({ kind: 'reset' }),
+    'replay:finalize': () => controller.runReplay({ kind: 'finalize' }),
     'log:read': (limit) => controller.readLog(limit),
     'history:open': (request) => controller.history().open(request),
     'history:rows': (request) => controller.history().rows(request),
@@ -122,6 +133,10 @@ export function createIpcHandlers(services: IpcServices): IpcHandlers {
     'settings:setExternalTools': (settings) => controller.saveExternalTools(settings),
     'settings:getUiPreferences': () => controller.uiPreferences(),
     'settings:setUiPreferences': (preferences) => controller.saveUiPreferences(preferences),
+    'mcp:getSettings': () => services.mcp.settings(),
+    'mcp:saveSettings': (update) => services.mcp.update(update),
+    'mcp:regenerateToken': () => services.mcp.regenerateToken(),
+    'mcp:getStatus': () => services.mcp.status(),
   };
 }
 

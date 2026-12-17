@@ -161,3 +161,26 @@ export type FileDiff =
       oldBlob: Sha | null;
       newBlob: Sha | null;
     };
+
+/** コミットを読むリポジトリ（source: ソースミラー、output: 出力リポジトリ）。 */
+export type RepositorySide = 'source' | 'output';
+
+/** リポジトリと SHA で指定したコミット（MCP の commit_get / diff_get）。 */
+export interface CommitRef {
+  side: RepositorySide;
+  sha: Sha;
+}
+
+/** 変更ファイルとその本文差分。 */
+export interface FileChangeDiff extends FileChangeEntry {
+  diff: FileDiff;
+}
+
+/** 2つのコミットの差分（ファイル数が上限を超えた分は省く）。 */
+export interface CommitDiff {
+  files: FileChangeDiff[];
+  /** 変更ファイルの総数。 */
+  total: number;
+  /** 上限を超えたため省いたファイルがある。 */
+  truncated: boolean;
+}

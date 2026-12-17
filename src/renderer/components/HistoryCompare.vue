@@ -6,7 +6,7 @@ import { call } from '../api';
 import { useHistoryView } from '../composables/useHistoryView';
 import { usePreferencesStore } from '../stores/preferences';
 import CommitDetailPanel from './CommitDetailPanel.vue';
-import type HistoryGraph from './HistoryGraph.vue';
+import HistoryGraph from './HistoryGraph.vue';
 
 /** 選択した行に対応する編集元のコミット。 */
 export interface CommitSelection {

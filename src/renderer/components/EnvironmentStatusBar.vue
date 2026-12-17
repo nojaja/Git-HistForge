@@ -3,9 +3,23 @@ import { formatSemVer } from '@shared/semver';
 import { storeToRefs } from 'pinia';
 import { computed } from 'vue';
 import { useEnvironmentStore } from '../stores/environment';
+import { MCP_ENDPOINT_HOST, useMcpStore } from '../stores/mcp';
 
 const store = useEnvironmentStore();
 const { loading, git, error } = storeToRefs(store);
+const { status: mcpStatus } = storeToRefs(useMcpStore());
+
+const mcpView = computed<{ status: string; text: string }>(() => {
+  const status = mcpStatus.value;
+  if (status.state === 'disabled') return { status: 'disabled', text: 'MCP: 無効' };
+  if (status.state === 'error') {
+    const reason = status.code === 'PORT_IN_USE' ? 'ポートが使用中です' : status.message;
+    return { status: 'error', text: `MCP: 待ち受けに失敗しました（${MCP_ENDPOINT_HOST}:${status.port}、${reason}）` };
+  }
+  const address = `${MCP_ENDPOINT_HOST}:${status.port}`;
+  const clients = status.clients > 0 ? ` / 接続中 ${status.clients}` : '';
+  return { status: 'listening', text: `MCP: 待ち受け中 ${address}${clients}` };
+});
 
 const view = computed<{ status: string; text: string }>(() => {
   if (loading.value) return { status: 'loading', text: 'git を確認しています…' };
@@ -40,6 +54,11 @@ const view = computed<{ status: string; text: string }>(() => {
       data-testid="git-status"
       :data-status="view.status"
     >{{ view.text }}</span>
+    <span
+      class="mcp-status"
+      data-testid="mcp-status"
+      :data-status="mcpView.status"
+    >{{ mcpView.text }}</span>
   </footer>
 </template>
 
@@ -59,6 +78,16 @@ const view = computed<{ status: string; text: string }>(() => {
   color: #1a7f37;
 }
 
+.mcp-status {
+  margin-left: auto;
+  color: #57606a;
+}
+
+.mcp-status[data-status='listening'] {
+  color: #1a7f37;
+}
+
+.mcp-status[data-status='error'],
 .git-status[data-status='unsupported'],
 .git-status[data-status='not_found'],
 .git-status[data-status='error'] {

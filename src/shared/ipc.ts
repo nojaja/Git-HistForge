@@ -14,6 +14,9 @@ import type {
   HistorySearchRequest,
   HistorySide,
   HistoryViewInfo,
+  McpSettings,
+  McpSettingsUpdate,
+  McpStatus,
   OpenHistoryRequest,
   OpenTarget,
   RecentWorkspace,
@@ -75,6 +78,10 @@ export interface IpcContract {
   'settings:setExternalTools': { args: [settings: ExternalToolSettings]; result: ExternalToolSettings };
   'settings:getUiPreferences': { args: []; result: UiPreferences };
   'settings:setUiPreferences': { args: [preferences: UiPreferences]; result: UiPreferences };
+  'mcp:getSettings': { args: []; result: McpSettings };
+  'mcp:saveSettings': { args: [update: McpSettingsUpdate]; result: McpSettings };
+  'mcp:regenerateToken': { args: []; result: McpSettings };
+  'mcp:getStatus': { args: []; result: McpStatus };
 }
 
 export type IpcChannel = keyof IpcContract;
@@ -123,6 +130,10 @@ export const IPC_CHANNELS: readonly IpcChannel[] = Object.freeze([
   'settings:setExternalTools',
   'settings:getUiPreferences',
   'settings:setUiPreferences',
+  'mcp:getSettings',
+  'mcp:saveSettings',
+  'mcp:regenerateToken',
+  'mcp:getStatus',
 ] satisfies IpcChannel[]);
 
 /** Main → Renderer の通知（イベント名 → 内容）。 */
@@ -133,6 +144,8 @@ export interface AppEvents {
   log: ExecutionLogRecord[];
   /** 取り込み（clone）の進捗出力。 */
   importProgress: string;
+  /** MCP サーバーの状態が変わった（待ち受け・接続数・エラー）。 */
+  mcpStatus: McpStatus;
 }
 
 export type AppEventName = keyof AppEvents;

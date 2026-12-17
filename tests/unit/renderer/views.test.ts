@@ -105,6 +105,8 @@ describe('画面', () => {
     openWorkspace(sessionView());
     const wrapper = mount(PlanView);
     await settle();
+    // 履歴グラフ（比較表示 OFF の既定では編集元のみ）が描画される（型専用 import で部品が消えた不具合の回帰確認）
+    expect(wrapper.findAll('[data-testid="graph-viewport"]')).toHaveLength(1);
 
     await wrapper.find('[data-testid="add-replace-rule"]').trigger('click');
     expect(wrapper.findAll('[data-testid="replace-rule"]')).toHaveLength(1);

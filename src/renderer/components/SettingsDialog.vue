@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
 import { usePreferencesStore } from '../stores/preferences';
+import McpSettingsSection from './McpSettingsSection.vue';
 
 const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{ close: [] }>();
@@ -52,6 +53,7 @@ async function save(): Promise<void> {
         {path} は開くフォルダに置き換えます（省略時は末尾に付けます）。空欄のときは OS の既定のアプリで開きます。
         差分表示は git の diff.tool（未設定なら merge.tool）を使います。
       </p>
+      <McpSettingsSection />
       <p
         v-if="preferences.error"
         class="error"
@@ -63,7 +65,7 @@ async function save(): Promise<void> {
           type="button"
           @click="emit('close')"
         >
-          キャンセル
+          閉じる
         </button>
         <button
           type="button"

@@ -122,6 +122,10 @@ export interface CreateWorkspaceInput {
   signal?: AbortSignal;
   /** clone の進捗（標準エラー出力）。 */
   onProgress?: (text: string) => void;
+  /** 入力の確認を終え、ワークスペースのフォルダを作って取り込みを始めた時点で呼ぶ。 */
+  onStarted?: (root: string) => void;
+  /** 初期レシピで書き換え対象にするブランチ（省略時はすべて。存在しないものは除き、警告を記録する）。 */
+  branches?: readonly string[];
 }
 
 /** WorkspaceService の依存。 */
@@ -234,6 +238,7 @@ export class WorkspaceService {
       this.deps.now,
     );
     await store.save();
+    input.onStarted?.(root);
     try {
       const notices = await this.importSource({ layout, store, logger, notices: {} }, input);
       await this.touchRecent(root, store.current);
@@ -301,14 +306,48 @@ export class WorkspaceService {
     await this.cloneMirror(workspace, input);
     const mirror = await this.inspectMirror(layout.sourceMirror);
     await this.initOutputRepo(layout, mirror.defaultBranch ?? 'main');
+    const branches = await this.initialBranches(
+      workspace,
+      Object.keys(mirror.refsSnapshot.heads).sort(),
+      input.branches,
+    );
     await store.transition('PLANNING', {
       patch: (session) => ({
         ...session,
         source: { ...session.source, ...mirror, importedAt: this.deps.now().toISOString() },
-        recipe: createDefaultRecipe(Object.keys(mirror.refsSnapshot.heads).sort()),
+        recipe: createDefaultRecipe(branches),
       }),
     });
     return notices;
+  }
+
+  /**
+   * 1. 処理名: 初期の対象ブランチ
+   * 2. 処理概要: 指定されたブランチのうち取り込んだものを対象にする。存在しない名前は除いて警告を記録し、
+   *    指定がない・1つも残らない場合はすべてのブランチを対象にする。
+   * 3. 実装理由: 取り込みの後で指定の誤りに気付いても、時間のかかる clone をやり直さずに済ませるため
+   *    （docs/specs/mcp-interface.md 4.1 workspace_create の branches）。
+   * @param workspace 作成中のワークスペース
+   * @param heads 取り込んだブランチ
+   * @param requested 指定されたブランチ
+   * @returns 対象にするブランチ
+   */
+  private async initialBranches(
+    workspace: OpenedWorkspace,
+    heads: string[],
+    requested: readonly string[] | undefined,
+  ): Promise<string[]> {
+    if (!requested) return heads;
+    const known = requested.filter((branch) => heads.includes(branch));
+    const unknown = requested.filter((branch) => !heads.includes(branch));
+    if (unknown.length > 0) {
+      await workspace.logger.append({
+        kind: 'app',
+        level: 'warn',
+        message: `指定されたブランチが見つかりません: ${unknown.join(', ')}`,
+      });
+    }
+    return known.length > 0 ? known : heads;
   }
 
   /**

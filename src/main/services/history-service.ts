@@ -1,6 +1,8 @@
 import type {
   CommitDetail,
+  CommitDiff,
   CommitMapRecord,
+  CommitRef,
   Correspondence,
   DiffSide,
   DryRunResult,
@@ -15,6 +17,7 @@ import type {
   HistoryViewInfo,
   OpenHistoryRequest,
   PersonInfo,
+  RepositorySide,
   RewriteRecipe,
   Sha,
 } from '@shared/types';
@@ -49,7 +52,28 @@ import type { OpenedWorkspace } from './workspace-service';
 export const MAX_DIFF_BYTES = 1024 * 1024;
 
 /** 保持する履歴ビューの数（古いものから捨てる）。 */
-const MAX_VIEWS = 4;
+const MAX_VIEWS = 8;
+
+/** SHA 指定の差分で本文差分を返すファイル数の上限。 */
+export const MAX_DIFF_FILES = 50;
+
+/** 差分の片側（読むリポジトリ・blob・パス）。 */
+interface BlobSource {
+  repo: string;
+  blob: Sha | null;
+  path: string;
+}
+
+/**
+ * 1. 処理名: 見つからないエラー
+ * 2. 処理概要: コード NOT_FOUND を持つエラーを作る。
+ * 3. 実装理由: 存在しないビュー・コミットの指定を、呼び出し側が種別で判別できるようにするため。
+ * @param message メッセージ
+ * @returns エラー
+ */
+function notFound(message: string): Error {
+  return Object.assign(new Error(message), { code: 'NOT_FOUND' });
+}
 
 /** 1回の要求で返す行数の上限。 */
 const MAX_ROWS_PER_REQUEST = 500;
@@ -295,25 +319,66 @@ export class HistoryService {
    * @param request 差分の要求
    * @returns 差分
    */
-  async fileDiff(request: FileDiffRequest): Promise<FileDiff> {
+  fileDiff(request: FileDiffRequest): Promise<FileDiff> {
     const view = this.view(request.viewId);
-    const [before, after] = await Promise.all([
-      this.readBlob(view, request.before),
-      this.readBlob(view, request.after),
-    ]);
-    const sizes = { oldSize: before?.length ?? null, newSize: after?.length ?? null };
-    const blobs = { oldBlob: request.before.blob, newBlob: request.after.blob };
-    if ((before?.length ?? 0) > MAX_DIFF_BYTES || (after?.length ?? 0) > MAX_DIFF_BYTES)
-      return { kind: 'too_large', ...sizes, ...blobs };
-    if ((before && containsNulByte(before)) || (after && containsNulByte(after)))
-      return { kind: 'binary', ...sizes, ...blobs };
-    const patch = createTwoFilesPatch(
-      `a/${request.before.path}`,
-      `b/${request.after.path}`,
-      before?.toString('utf8') ?? '',
-      after?.toString('utf8') ?? '',
+    return this.blobDiff(
+      { repo: this.repoOf(view, request.before.side), blob: request.before.blob, path: request.before.path },
+      { repo: this.repoOf(view, request.after.side), blob: request.after.blob, path: request.after.path },
     );
-    return { kind: 'text', patch };
+  }
+
+  /**
+   * 1. 処理名: SHA 指定のコミット詳細
+   * 2. 処理概要: ソースミラーまたは出力リポジトリのコミットのメタデータ・メッセージ・参照と、第1親との変更ファイルを返す。
+   * 3. 実装理由: MCP の commit_get が表示中の行ではなく SHA でコミットを指定するため（docs/specs/mcp-interface.md 4.6）。
+   * @param ref コミットの指定
+   * @returns コミット詳細
+   */
+  async commitBySha(ref: CommitRef): Promise<CommitDetail> {
+    const repo = this.repositoryOf(ref.side);
+    const summary = await this.existingCommit(repo, ref.sha);
+    const parent = summary.parsed.parents[0] ?? EMPTY_TREE_SHA;
+    const [refs, files] = await Promise.all([this.refsOf(ref), this.diffCommits(repo, parent, ref.sha)]);
+    return {
+      sha: ref.sha,
+      parents: summary.parsed.parents,
+      author: personInfo(summary.parsed.author),
+      committer: personInfo(summary.parsed.committer),
+      message: summary.message,
+      refs,
+      files,
+    };
+  }
+
+  /**
+   * 1. 処理名: SHA 指定の差分
+   * 2. 処理概要: 2つのコミットの変更ファイルと本文差分を返す。同じリポジトリなら diff-tree、リポジトリをまたぐ場合は
+   *    ツリーの一覧を突き合わせる。path を指定するとそのファイル（改名元を含む）だけを返す。
+   * 3. 実装理由: MCP の diff_get で、旧オブジェクトを出力リポジトリへ持ち込まずに編集の前後を比べるため。
+   * @param from 比較元
+   * @param to 比較先
+   * @param path 対象のパス（省略時はすべて）
+   * @returns 差分（本文差分は MAX_DIFF_FILES 件まで）
+   */
+  async diffBySha(from: CommitRef, to: CommitRef, path: string | null): Promise<CommitDiff> {
+    const fromRepo = this.repositoryOf(from.side);
+    const toRepo = this.repositoryOf(to.side);
+    await Promise.all([this.existingCommit(fromRepo, from.sha), this.existingCommit(toRepo, to.sha)]);
+    const entries =
+      from.side === to.side
+        ? await this.diffCommits(fromRepo, from.sha, to.sha)
+        : compareTreeLists(await this.listTree(fromRepo, from.sha), await this.listTree(toRepo, to.sha));
+    const selected = path === null ? entries : entries.filter((entry) => entry.path === path || entry.oldPath === path);
+    const files = await Promise.all(
+      selected.slice(0, MAX_DIFF_FILES).map(async (entry) => ({
+        ...entry,
+        diff: await this.blobDiff(
+          { repo: fromRepo, blob: entry.oldBlob, path: entry.oldPath ?? entry.path },
+          { repo: toRepo, blob: entry.newBlob, path: entry.path },
+        ),
+      })),
+    );
+    return { files, total: selected.length, truncated: selected.length > MAX_DIFF_FILES };
   }
 
   /**
@@ -387,7 +452,7 @@ export class HistoryService {
    */
   private view(viewId: number): HistoryView {
     const view = this.views.get(viewId);
-    if (!view) throw Object.assign(new Error('履歴ビューが見つかりません。開き直してください'), { code: 'NOT_FOUND' });
+    if (!view) throw notFound('履歴ビューが見つかりません。開き直してください');
     return view;
   }
 
@@ -478,6 +543,8 @@ export class HistoryService {
           const parsed = parseCommit(object.content);
           return { parsed, message: parsed.message.toString('utf8') };
         });
+      // 読めなかった結果は残さない（出力リポジトリには後から作られるコミットがあるため）
+      cached.catch(() => this.summaries.delete(key));
       this.summaries.set(key, cached);
     }
     return cached;
@@ -582,14 +649,81 @@ export class HistoryService {
    * 1. 処理名: blob の読み出し
    * 2. 処理概要: 差分の片側の blob を読む（存在しない側は null）。
    * 3. 実装理由: 差分表示の本文を得るため。
-   * @param view ビュー
-   * @param side 差分の片側
+   * @param source 読むリポジトリと blob
    * @returns 内容または null
    */
-  private async readBlob(view: HistoryView, side: DiffSide): Promise<Buffer | null> {
-    if (side.blob === null) return null;
-    const object = await this.reader(this.repoOf(view, side.side)).read(side.blob);
-    if (object?.type !== 'blob') throw new Error(`blob を読めません: ${side.blob}`);
+  private async readBlob(source: BlobSource): Promise<Buffer | null> {
+    if (source.blob === null) return null;
+    const object = await this.reader(source.repo).read(source.blob);
+    if (object?.type !== 'blob') throw new Error(`blob を読めません: ${source.blob}`);
     return object.content;
+  }
+
+  /**
+   * 1. 処理名: blob の差分
+   * 2. 処理概要: 両側の blob を読み、テキストなら unified diff、バイナリ・巨大ファイルならサイズと blob ID を返す。
+   * 3. 実装理由: 画面の差分表示と MCP の diff_get で、同じ方法で差分を作るため。
+   * @param beforeSource 変更前
+   * @param afterSource 変更後
+   * @returns 差分
+   */
+  private async blobDiff(beforeSource: BlobSource, afterSource: BlobSource): Promise<FileDiff> {
+    const [before, after] = await Promise.all([this.readBlob(beforeSource), this.readBlob(afterSource)]);
+    const sizes = { oldSize: before?.length ?? null, newSize: after?.length ?? null };
+    const blobs = { oldBlob: beforeSource.blob, newBlob: afterSource.blob };
+    if ((before?.length ?? 0) > MAX_DIFF_BYTES || (after?.length ?? 0) > MAX_DIFF_BYTES)
+      return { kind: 'too_large', ...sizes, ...blobs };
+    if ((before && containsNulByte(before)) || (after && containsNulByte(after)))
+      return { kind: 'binary', ...sizes, ...blobs };
+    const patch = createTwoFilesPatch(
+      `a/${beforeSource.path}`,
+      `b/${afterSource.path}`,
+      before?.toString('utf8') ?? '',
+      after?.toString('utf8') ?? '',
+    );
+    return { kind: 'text', patch };
+  }
+
+  /**
+   * 1. 処理名: リポジトリの絶対パス
+   * 2. 処理概要: source はソースミラー、output は出力リポジトリの絶対パスを返す。
+   * 3. 実装理由: SHA 指定の操作で読むリポジトリを決めるため。
+   * @param side リポジトリ
+   * @returns 絶対パス
+   */
+  private repositoryOf(side: RepositorySide): string {
+    const { layout } = this.deps.workspace;
+    return side === 'source' ? layout.sourceMirror : layout.outputRepo;
+  }
+
+  /**
+   * 1. 処理名: 存在するコミットの読み出し
+   * 2. 処理概要: コミットを読み出す。読めなければ NOT_FOUND とする。
+   * 3. 実装理由: 存在しない SHA の指定を、内部エラーではなく「見つからない」として返すため。
+   * @param repo リポジトリ
+   * @param sha コミット
+   * @returns コミット情報
+   */
+  private async existingCommit(repo: string, sha: Sha): Promise<CommitSummary> {
+    try {
+      return await this.summary(repo, sha);
+    } catch {
+      throw notFound(`コミットが見つかりません: ${sha}`);
+    }
+  }
+
+  /**
+   * 1. 処理名: コミットを指す参照
+   * 2. 処理概要: ソースミラーは取り込み時の参照スナップショット、出力リポジトリは現在の参照から、コミットを指すものを返す。
+   * 3. 実装理由: コミット詳細に所属するブランチ・タグを示すため。
+   * @param ref コミットの指定
+   * @returns 参照名
+   */
+  private async refsOf(ref: CommitRef): Promise<string[]> {
+    if (ref.side === 'source') return (await this.deps.plan.repositoryInfo()).refsByCommit.get(ref.sha) ?? [];
+    const text = await this.deps.git.runText(['for-each-ref', '--points-at', ref.sha, '--format=%(refname)'], {
+      cwd: this.repositoryOf('output'),
+    });
+    return text.split('\n').filter((line) => line !== '');
   }
 }

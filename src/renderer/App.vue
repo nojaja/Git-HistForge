@@ -5,6 +5,7 @@ import EnvironmentStatusBar from './components/EnvironmentStatusBar.vue';
 import SettingsDialog from './components/SettingsDialog.vue';
 import { STATE_LABELS } from './format';
 import { useEnvironmentStore } from './stores/environment';
+import { useMcpStore } from './stores/mcp';
 import { usePlanStore } from './stores/plan';
 import { usePreferencesStore } from './stores/preferences';
 import { useReplayStore } from './stores/replay';
@@ -19,6 +20,7 @@ const session = useSessionStore();
 const plan = usePlanStore();
 const replay = useReplayStore();
 const preferences = usePreferencesStore();
+const mcp = useMcpStore();
 const { view, screen, state } = storeToRefs(session);
 const settingsOpen = ref(false);
 
@@ -35,10 +37,12 @@ onMounted(() => {
   void environment.load();
   void preferences.load();
   void session.init();
+  void mcp.init();
 });
 onBeforeUnmount(() => {
   session.dispose();
   replay.dispose();
+  mcp.dispose();
 });
 
 /**

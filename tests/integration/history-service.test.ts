@@ -5,6 +5,8 @@ import { PlanService } from '../../src/main/services/plan-service';
 import { createReplayFixture, type ReplayFixture } from '../helpers/replay-fixture';
 
 const SECRET = 'secret.key';
+const TAG_V1 = 'refs/tags/v1';
+const MAIN_REF = 'refs/heads/main';
 const DELETE_SECRET = { id: 'del', enabled: true, kind: 'path' as const, pattern: SECRET };
 
 describe('HistoryService（docs/specs/gui-views.md 2.5）', () => {
@@ -55,15 +57,15 @@ describe('HistoryService（docs/specs/gui-views.md 2.5）', () => {
     const left = await allRows(info, 'left');
     const right = await allRows(info, 'right');
     expect(left.map((row) => row.subject)).toEqual(['merge feature', 'third', 'only key', 'add key', 'init']);
-    expect(left[1]?.refs).toEqual(['refs/tags/v1']);
-    expect(left[0]?.refs).toContain('refs/heads/main');
+    expect(left[1]?.refs).toEqual([TAG_V1]);
+    expect(left[0]?.refs).toContain(MAIN_REF);
     // feature 側がすべてドロップされ、差分のなくなったマージも剪定される
     expect(right[0]).toMatchObject({ sha: null, placeholder: 'dropped', badges: ['dropped'] });
     expect(right[2]).toMatchObject({ sha: null, placeholder: 'dropped' });
     expect(left.map((row) => row.counterpart)).toEqual([1, 1, 3, 3, 4]);
     expect(right.map((row) => row.counterpart)).toEqual([null, 1, null, 3, 4]);
     expect(right[3]?.badges).toContain('deletions');
-    expect(right[1]?.refs).toEqual(['refs/heads/main', 'refs/tags/v1']);
+    expect(right[1]?.refs).toEqual([MAIN_REF, TAG_V1]);
     expect(right[3]?.refs).toEqual(['refs/heads/feature']);
 
     const independent = await history.open({ source: 'plan', mode: 'independent' });
@@ -146,6 +148,33 @@ describe('HistoryService（docs/specs/gui-views.md 2.5）', () => {
     expect(await search('^(init|third)$', true)).toEqual([]);
     expect(await search('^(init|third)', true)).toEqual([1, 4]);
     expect(await search('')).toEqual([]);
+  });
+
+  it('SHA 指定: 詳細・同一リポジトリ内とリポジトリをまたぐ差分・パスの絞り込み', async () => {
+    await fixture.service.start();
+    await fixture.service.finalize();
+    const outputMain = await fixture.out(['rev-parse', 'main']);
+    const source = (sha: string) => ({ side: 'source' as const, sha });
+
+    const tagged = await history.commitBySha(source(c[3] as string));
+    expect(tagged).toMatchObject({ message: 'third\n', refs: [TAG_V1] });
+    expect((await history.commitBySha({ side: 'output', sha: outputMain })).refs).toContain(MAIN_REF);
+
+    const within = await history.diffBySha(source(c[0] as string), source(c[1] as string), null);
+    expect(within.files.map((file) => [file.status, file.path])).toEqual([
+      ['M', 'app.txt'],
+      ['A', SECRET],
+    ]);
+    expect(within).toMatchObject({ total: 2, truncated: false });
+
+    const across = await history.diffBySha(source(c[1] as string), { side: 'output', sha: outputMain }, SECRET);
+    expect(across.files).toEqual([expect.objectContaining({ status: 'D', path: SECRET })]);
+    expect(across.files[0]?.diff.kind).toBe('text');
+
+    await expect(history.commitBySha(source('f'.repeat(40)))).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(
+      history.diffBySha(source(c[0] as string), { side: 'output', sha: c[1] as string }, null),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
   it('古いビュー ID は NOT_FOUND', async () => {

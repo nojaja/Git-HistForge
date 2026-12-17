@@ -57,9 +57,15 @@ function registerAll(handlers: IpcHandlers): Map<string, Listener> {
 describe('registerIpcHandlers', () => {
   const { controller, calls } = createFakeController();
   const selectDirectory = vi.fn(async () => 'D:/picked');
-  const listeners = registerAll(
-    createIpcHandlers({ environment: { getGitEnvironment: async () => okEnv }, controller, selectDirectory }),
-  );
+  const mcpSettings = { enabled: true, port: 47390, token: null };
+  const mcp = {
+    settings: vi.fn(async () => mcpSettings),
+    update: vi.fn(async () => mcpSettings),
+    regenerateToken: vi.fn(async () => mcpSettings),
+    status: vi.fn(() => ({ state: 'disabled' as const })),
+  };
+  const services = { environment: { getGitEnvironment: async () => okEnv }, controller, mcp, selectDirectory };
+  const listeners = registerAll(createIpcHandlers(services));
   const call = (channel: IpcChannel, ...args: unknown[]): unknown => listeners.get(channel)?.({}, ...args);
 
   it('契約のすべてのチャネルにハンドラを登録する', () => {
@@ -75,7 +81,8 @@ describe('registerIpcHandlers', () => {
   it.each<[IpcChannel, unknown[], string, unknown[]]>([
     ['workspace:open', ['D:/ws'], 'openWorkspace', ['D:/ws']],
     ['plan:save', [{ revision: 1 }, 1], 'saveRecipe', [{ revision: 1 }, 1]],
-    ['replay:resolve', [true], 'resolveConflict', [{ force: true }]],
+    ['replay:resolve', [true], 'runReplay', [{ kind: 'resolve', force: true }]],
+    ['replay:finalize', [], 'runReplay', [{ kind: 'finalize' }]],
     ['replay:retry', [{ files: null, edit: null }], 'retry', [{ files: null, edit: null }]],
     ['external:open', ['outputRepo', 'editor'], 'open', ['outputRepo', 'editor']],
     ['log:read', [200], 'readLog', [200]],
@@ -84,9 +91,16 @@ describe('registerIpcHandlers', () => {
     expect(calls).toContainEqual([method, expected]);
   });
 
+  it('MCP の設定・状態を MCP 管理へ委ねる', async () => {
+    await expect(call('mcp:getStatus')).resolves.toEqual({ ok: true, value: { state: 'disabled' } });
+    await call('mcp:saveSettings', { enabled: true, port: 47390 });
+    expect(mcp.update).toHaveBeenCalledWith({ enabled: true, port: 47390 });
+    await expect(call('mcp:regenerateToken')).resolves.toEqual({ ok: true, value: mcpSettings });
+  });
+
   it('サービスの例外は種別と詳細を保って ok: false で返す', async () => {
     const failing = registerAll({
-      ...createIpcHandlers({ environment: { getGitEnvironment: async () => okEnv }, controller, selectDirectory }),
+      ...createIpcHandlers(services),
       'plan:save': () => {
         throw new PlanError('INVALID_RECIPE', 'レシピにエラーがあります', [
           { code: 'NO_BRANCH_SELECTED', message: 'x' },

@@ -1,9 +1,9 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { APP_EVENT_CHANNEL, type AppEventMessage } from '@shared/ipc';
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
-import { normalizeExternalToolSettings, normalizeUiPreferences } from './domain/app-settings';
+import { normalizeExternalToolSettings, normalizeMcpSettings, normalizeUiPreferences } from './domain/app-settings';
 import { isBusyState } from './domain/session-state';
 import { ExternalLauncher, spawnDetachedProcess } from './infra/external-launcher';
 import { GitCli } from './infra/git-cli';
@@ -12,6 +12,9 @@ import { createProcessTreeKiller } from './infra/process-tree-killer';
 import { RecentWorkspaces } from './infra/recent-workspaces';
 import { SettingsFile } from './infra/settings-file';
 import { createIpcHandlers, registerIpcHandlers } from './ipc/register-handlers';
+import { McpHttpHost } from './mcp/http-host';
+import { McpManager } from './mcp/manager';
+import { createMcpServer } from './mcp/server';
 import { AppController, type EmitEvent } from './services/app-controller';
 import { createEnvironmentService } from './services/environment-service';
 import { WorkspaceService } from './services/workspace-service';
@@ -73,6 +76,33 @@ function createController(): { controller: AppController; environment: ReturnTyp
     emit,
   });
   return { controller, environment };
+}
+
+/**
+ * 1. 処理名: MCP サーバー管理の組み立て
+ * 2. 処理概要: 設定ファイル・HTTP 待ち受け・接続ごとの MCP サーバー生成をつなぎ、McpManager を作る。
+ * 3. 実装理由: GUI と同じ AppController を AI エージェントからも操作できるようにするため（docs/specs/mcp-interface.md）。
+ * @param controller アプリ操作の入口
+ * @param environment 環境検出
+ * @returns MCP サーバー管理
+ */
+function createMcpManager(
+  controller: AppController,
+  environment: ReturnType<typeof createEnvironmentService>,
+): McpManager {
+  const settings = new SettingsFile(join(app.getPath('userData'), 'mcp-settings.json'), normalizeMcpSettings);
+  const host = new McpHttpHost({
+    createServer: () =>
+      createMcpServer({ controller, gitEnvironment: () => environment.getGitEnvironment(), version: app.getVersion() }),
+    onClientsChanged: (clients) => manager.clientsChanged(clients),
+  });
+  const manager = new McpManager({
+    settings,
+    host,
+    newToken: () => randomBytes(32).toString('base64url'),
+    onStatus: (status) => emit('mcpStatus', status),
+  });
+  return manager;
 }
 
 /**
@@ -141,6 +171,7 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   const { controller, environment } = createController();
+  const mcp = createMcpManager(controller, environment);
 
   app.on('second-instance', () => {
     if (mainWindow?.isMinimized()) mainWindow.restore();
@@ -153,6 +184,7 @@ if (!app.requestSingleInstanceLock()) {
       createIpcHandlers({
         environment,
         controller,
+        mcp,
         selectDirectory: async (title) => {
           const options: Electron.OpenDialogOptions = { title, properties: ['openDirectory', 'createDirectory'] };
           const result = mainWindow
@@ -165,6 +197,7 @@ if (!app.requestSingleInstanceLock()) {
 
     mainWindow = createMainWindow();
     confirmCloseWhileBusy(mainWindow, controller);
+    void mcp.init();
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {
@@ -178,7 +211,7 @@ if (!app.requestSingleInstanceLock()) {
     if (quitting) return;
     quitting = true;
     event.preventDefault();
-    void controller.shutdown().finally(() => app.quit());
+    void Promise.allSettled([mcp.shutdown(), controller.shutdown()]).finally(() => app.quit());
   });
 
   app.on('window-all-closed', () => {

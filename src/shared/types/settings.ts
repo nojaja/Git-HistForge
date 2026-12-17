@@ -18,3 +18,25 @@ export interface UiPreferences {
   columnWidths: Record<HistoryColumn, number>;
   compareMode: CompareMode;
 }
+
+/** MCP サーバーの設定（userData/mcp-settings.json、docs/specs/mcp-interface.md 3.1・3.2）。 */
+export interface McpSettings {
+  /** 待ち受けるか（既定は無効）。 */
+  enabled: boolean;
+  /** 待ち受けポート（127.0.0.1）。 */
+  port: number;
+  /** アクセストークン（初回の有効化で生成する。Git の認証情報ではない）。 */
+  token: string | null;
+}
+
+/** 画面から変更できる MCP の設定（トークンは再生成のみ）。 */
+export interface McpSettingsUpdate {
+  enabled: boolean;
+  port: number;
+}
+
+/** MCP サーバーの状態（環境ステータスバーに表示する、docs/specs/gui-views.md 2.1）。 */
+export type McpStatus =
+  | { state: 'disabled' }
+  | { state: 'listening'; port: number; clients: number }
+  | { state: 'error'; port: number; code: 'PORT_IN_USE' | 'START_FAILED'; message: string };
