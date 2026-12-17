@@ -1,10 +1,7 @@
 import type { Sha } from './common';
 
 export type VerificationMode =
-  | 'impacted_and_descendants'
-  | 'directly_modified_only'
-  | 'all_commits'
-  | 'manual_selection';
+  'impacted_and_descendants' | 'directly_modified_only' | 'all_commits' | 'manual_selection';
 
 export type ShellKind = 'cmd' | 'powershell' | 'bash' | 'sh';
 

@@ -1,0 +1,11 @@
+{
+  "$schema": "https://typedoc.org/schema.json",
+  "entryPoints": ["src/main", "src/preload", "src/shared"],
+  "entryPointStrategy": "expand",
+  "out": "docs/typedoc-md",
+  "plugin": ["typedoc-plugin-markdown"],
+  "tsconfig": "tsconfig.node.json",
+  "exclude": ["**/*.test.ts", "**/env.d.ts", "**/*.vue"],
+  "readme": "none",
+  "skipErrorChecking": false
+}

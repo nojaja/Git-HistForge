@@ -7,6 +7,11 @@ export const IPC_CHANNELS = {
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
 
+/**
+ * 1. 処理名: IPC エラー情報
+ * 2. 処理概要: IPC 処理失敗時に Main プロセスから Renderer へ返却するエラー構造体。
+ * 3. 実装理由: 例外オブジェクトを直接シリアライズせず構造化されたエラーコードとメッセージを伝達するため。
+ */
 export interface IpcError {
   code: string;
   message: string;

@@ -8,5 +8,3 @@ declare global {
     readonly histforge: HistforgeApi;
   }
 }
-
-export {};

@@ -168,3 +168,8 @@ docs/reference/*
 # electron-vite / electron-builder 出力
 out/
 release/
+
+# 品質ベースライン用キャッシュ・一時出力
+.cache/
+.mutator/
+docs/typedoc-md/*

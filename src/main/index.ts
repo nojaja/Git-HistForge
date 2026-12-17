@@ -1,9 +1,15 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
 import { join } from 'node:path';
+import { app, BrowserWindow, ipcMain } from 'electron';
+import { probeGitVersion } from './infra/git-version-probe';
 import { registerIpcHandlers } from './ipc/register-handlers';
 import { createEnvironmentService } from './services/environment-service';
-import { probeGitVersion } from './infra/git-version-probe';
 
+/**
+ * 1. 処理名: メインウィンドウ生成
+ * 2. 処理概要: セキュリティ設定と外部遷移制限を適用した Electron メインウィンドウを生成・表示する。
+ * 3. 実装理由: ContextIsolation / Sandbox を有効化し、外部連携を専用ランチャーに限定するため。
+ * @returns 生成した BrowserWindow インスタンス
+ */
 function createMainWindow(): BrowserWindow {
   const window = new BrowserWindow({
     width: 1280,

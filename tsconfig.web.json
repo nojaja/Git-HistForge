@@ -3,7 +3,9 @@
   "compilerOptions": {
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "types": ["vite/client"],
-    "jsx": "preserve"
+    "jsx": "preserve",
+    "incremental": true,
+    "tsBuildInfoFile": ".cache/tsconfig.web.tsbuildinfo"
   },
   "include": [
     "src/renderer/**/*.ts",

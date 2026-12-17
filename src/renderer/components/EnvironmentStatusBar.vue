@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed } from 'vue';
-import { storeToRefs } from 'pinia';
 import { formatSemVer } from '@shared/semver';
+import { storeToRefs } from 'pinia';
+import { computed } from 'vue';
 import { useEnvironmentStore } from '../stores/environment';
 
 const store = useEnvironmentStore();

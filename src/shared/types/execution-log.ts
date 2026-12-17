@@ -4,6 +4,11 @@ import type { ShellKind } from './verification';
 
 export const EXECUTION_LOG_RECORD_VERSION = 1 as const;
 
+/**
+ * 1. 処理名: 実行ログ共通ヘッダ
+ * 2. 処理概要: `execution-log.jsonl` の各レコードに共通で含まれるバージョン・連番・時刻・対象 SHA 定義。
+ * 3. 実装理由: すべてのログイベント型に統一されたメタデータ構造を保証するため。
+ */
 interface ExecutionLogBase {
   v: typeof EXECUTION_LOG_RECORD_VERSION;
   seq: number;

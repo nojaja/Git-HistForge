@@ -2,6 +2,11 @@ import { spawn } from 'node:child_process';
 import type { GitVersionProbeResult } from '../domain/git-version';
 import { buildGitEnv } from './git-env';
 
+/**
+ * 1. 処理名: Git バージョンプローブオプション
+ * 2. 処理概要: `probeGitVersion` の実行対象・引数・タイムアウトを指定する設定インターフェース。
+ * 3. 実装理由: テスト時に実行バイナリや引数を差し替え可能にするため。
+ */
 export interface ProbeGitVersionOptions {
   /** 実行ファイル（既定: PATH 上の `git`）。 */
   gitExecutable?: string;
@@ -11,8 +16,11 @@ export interface ProbeGitVersionOptions {
 }
 
 /**
- * `git --version` を引数配列で実行する（シェルを介さない）。
- * Phase 1 で GitCli アダプタへ統合する。
+ * 1. 処理名: Git バージョンプローブ実行
+ * 2. 処理概要: `git --version` をシェルを介さず引数配列で実行し、標準出力またはエラー種別を返す。
+ * 3. 実装理由: シェルインジェクションを防ぎ、未導入（ENOENT）やタイムアウトを明確に区別するため（Phase 1 で GitCli アダプタへ統合予定）。
+ * @param options 実行オプション（実行ファイル・引数・タイムアウト）
+ * @returns プローブ実行結果を解決する Promise
  */
 export function probeGitVersion(options: ProbeGitVersionOptions = {}): Promise<GitVersionProbeResult> {
   const { gitExecutable = 'git', args = ['--version'], timeoutMs = 10_000 } = options;

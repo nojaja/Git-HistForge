@@ -8,21 +8,32 @@ import {
   parseGitVersion,
 } from '../../../../src/main/domain/git-version';
 
+const WIN_GIT_VERSION_RAW = 'git version 2.50.1.windows.1';
+
 describe('parseGitVersion', () => {
-  it('Git for Windows の表記からバージョンを取り出す', () => {
-    expect(parseGitVersion('git version 2.50.1.windows.1\n')).toEqual({ major: 2, minor: 50, patch: 1 });
-  });
-
-  it('Apple Git の付記を無視する', () => {
-    expect(parseGitVersion('git version 2.39.5 (Apple Git-154)')).toEqual({ major: 2, minor: 39, patch: 5 });
-  });
-
-  it('patch が省略された表記は 0 とみなす', () => {
-    expect(parseGitVersion('git version 2.38')).toEqual({ major: 2, minor: 38, patch: 0 });
-  });
-
-  it('前後の空白・改行を許容する', () => {
-    expect(parseGitVersion('  git version 2.45.2\r\n')).toEqual({ major: 2, minor: 45, patch: 2 });
+  it.each([
+    {
+      label: 'Git for Windows の表記からバージョンを取り出す',
+      input: `${WIN_GIT_VERSION_RAW}\n`,
+      expected: { major: 2, minor: 50, patch: 1 },
+    },
+    {
+      label: 'Apple Git の付記を無視する',
+      input: 'git version 2.39.5 (Apple Git-154)',
+      expected: { major: 2, minor: 39, patch: 5 },
+    },
+    {
+      label: 'patch が省略された表記は 0 とみなす',
+      input: 'git version 2.38',
+      expected: { major: 2, minor: 38, patch: 0 },
+    },
+    {
+      label: '前後の空白・改行を許容する',
+      input: '  git version 2.45.2\r\n',
+      expected: { major: 2, minor: 45, patch: 2 },
+    },
+  ])('$label', ({ input, expected }) => {
+    expect(parseGitVersion(input)).toEqual(expected);
   });
 
   it.each(['', 'v22.23.4', 'git version', 'git version abc', 'hello 2.40.0'])(
@@ -58,22 +69,29 @@ describe('compareSemVer / isSupportedGitVersion', () => {
 });
 
 describe('evaluateGitProbe', () => {
-  it('対応バージョンなら ok', () => {
-    expect(evaluateGitProbe({ kind: 'output', stdout: 'git version 2.50.1.windows.1\n' })).toEqual({
-      status: 'ok',
-      version: { major: 2, minor: 50, patch: 1 },
-      raw: 'git version 2.50.1.windows.1',
-      required: MIN_GIT_VERSION,
-    });
-  });
-
-  it('2.38 未満なら unsupported（検出バージョンと必要バージョンを含む）', () => {
-    expect(evaluateGitProbe({ kind: 'output', stdout: 'git version 2.37.1' })).toEqual({
-      status: 'unsupported',
-      version: { major: 2, minor: 37, patch: 1 },
-      raw: 'git version 2.37.1',
-      required: MIN_GIT_VERSION,
-    });
+  it.each([
+    {
+      label: '対応バージョンなら ok',
+      stdout: `${WIN_GIT_VERSION_RAW}\n`,
+      expected: {
+        status: 'ok' as const,
+        version: { major: 2, minor: 50, patch: 1 },
+        raw: WIN_GIT_VERSION_RAW,
+        required: MIN_GIT_VERSION,
+      },
+    },
+    {
+      label: '2.38 未満なら unsupported（検出バージョンと必要バージョンを含む）',
+      stdout: 'git version 2.37.1',
+      expected: {
+        status: 'unsupported' as const,
+        version: { major: 2, minor: 37, patch: 1 },
+        raw: 'git version 2.37.1',
+        required: MIN_GIT_VERSION,
+      },
+    },
+  ])('$label', ({ stdout, expected }) => {
+    expect(evaluateGitProbe({ kind: 'output', stdout })).toEqual(expected);
   });
 
   it('git が見つからなければ not_found', () => {
