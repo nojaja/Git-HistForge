@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { CommitDetail } from '@shared/types';
 import { storeToRefs } from 'pinia';
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { call, errorMessage } from '../api';
 import HistoryCompare, { type CommitSelection } from '../components/HistoryCompare.vue';
 import CommitEditTab from '../components/plan/CommitEditTab.vue';
@@ -31,6 +31,7 @@ const compare = ref(false);
 const historyKey = ref(0);
 const detail = ref<CommitDetail | null>(null);
 const detailError = ref<string | null>(null);
+const commitEdit = ref<InstanceType<typeof CommitEditTab> | null>(null);
 
 const branches = computed(() => Object.keys(session.view?.session.source.refsSnapshot.heads ?? {}).sort());
 const generalIssues = computed(() => issues.value.filter((issue) => issue.target === undefined));
@@ -79,6 +80,18 @@ async function selectCommit(selection: CommitSelection | null): Promise<void> {
     detail.value = null;
     detailError.value = errorMessage(error);
   }
+}
+
+/**
+ * 1. 処理名: メタデータの編集へ移る
+ * 2. 処理概要: 個別コミット編集タブを開き、最初の入力欄へフォーカスする。
+ * 3. 実装理由: すでにタブを開いている場合も、押したことが分かり、すぐ入力できるようにするため。
+ * @returns 完了
+ */
+async function editMetadata(): Promise<void> {
+  tab.value = 'commit';
+  await nextTick();
+  commitEdit.value?.focus();
 }
 
 /**
@@ -157,6 +170,7 @@ function reloadLatest(): void {
           <label class="toggle"><input
             v-model="compare"
             type="checkbox"
+            data-testid="compare-toggle"
           >比較表示</label>
         </div>
         <HistoryCompare
@@ -181,7 +195,8 @@ function reloadLatest(): void {
           </button>
           <button
             type="button"
-            @click="tab = 'commit'"
+            data-testid="edit-metadata"
+            @click="editMetadata"
           >
             メタデータを編集
           </button>
@@ -211,6 +226,7 @@ function reloadLatest(): void {
           <VerificationTab v-else-if="tab === 'verification'" />
           <CommitEditTab
             v-else-if="tab === 'commit'"
+            ref="commitEdit"
             :detail="detail"
           />
           <PreviewTab v-else />
@@ -283,7 +299,7 @@ function reloadLatest(): void {
 }
 .panes {
   display: grid;
-  grid-template-columns: 3fr 2fr;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
   gap: 12px;
   flex: 1;
   min-height: 0;
@@ -294,6 +310,7 @@ function reloadLatest(): void {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
 }
 .branches {
   display: flex;

@@ -734,6 +734,8 @@ export class ReplayService {
     await runtime.repo.clean(verification.cleanMode);
     const parsed = await runtime.readCommit(current.origSha);
     this.abortController = new AbortController();
+    // ループの確認からここまでの間に届いた一時停止の要求も、タスクを起動せずに反映する
+    if (this.pauseRequested) this.abortController.abort();
     const outcome = await this.verifier.run(
       verification,
       {

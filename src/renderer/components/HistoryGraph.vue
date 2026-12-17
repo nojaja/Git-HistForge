@@ -22,6 +22,8 @@ const props = withDefaults(
     extraHeader?: string | null;
     extra?: ((row: HistoryRow) => string) | null;
     scrollTop?: number;
+    /** 表示の識別子（変わったら表示範囲の行を取り直す）。 */
+    viewKey?: number | string;
   }>(),
   {
     search: null,
@@ -32,6 +34,7 @@ const props = withDefaults(
     extraHeader: null,
     extra: null,
     scrollTop: 0,
+    viewKey: 0,
   },
 );
 
@@ -84,7 +87,7 @@ const visibleIndices = computed(() =>
 );
 const hitSet = computed(() => new Set(hits.value));
 
-watch([first, last, () => props.rowCount], () => void props.ensure(first.value, last.value - first.value + 1), {
+watch([first, last, () => props.rowCount, () => props.viewKey], () => void props.ensure(first.value, last.value - first.value + 1), {
   immediate: true,
 });
 watch(

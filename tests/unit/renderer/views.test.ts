@@ -15,6 +15,7 @@ import { sessionView } from '../../helpers/session-view';
 
 const AT = '2026-01-01T00:00:00.000Z';
 const EXTERNAL_UPDATE = '[data-testid="external-update"]';
+const GRAPH_VIEWPORT = '[data-testid="graph-viewport"]';
 
 const historyInfo: HistoryViewInfo = {
   viewId: 1,
@@ -100,13 +101,31 @@ describe('画面', () => {
     expect(wrapper.find(EXTERNAL_UPDATE).exists()).toBe(false);
   });
 
+  it('Plan: 比較表示は切り替えるたびに予測グラフを出し入れできる', async () => {
+    installApi();
+    openWorkspace(sessionView());
+    const wrapper = mount(PlanView);
+    await settle();
+    const toggle = wrapper.get('[data-testid="compare-toggle"]');
+    for (const [checked, graphs] of [
+      [true, 2],
+      [false, 1],
+      [true, 2],
+    ] as const) {
+      await toggle.setValue(checked);
+      await settle();
+      expect((toggle.element as HTMLInputElement).checked).toBe(checked);
+      expect(wrapper.findAll(GRAPH_VIEWPORT)).toHaveLength(graphs);
+    }
+  });
+
   it('Plan: ブランチの選択と置換ルールの追加は下書きになり、保存を呼べる', async () => {
     const api = installApi({ 'plan:save': (recipe) => ({ ...recipe, revision: recipe.revision + 1 }) });
     openWorkspace(sessionView());
     const wrapper = mount(PlanView);
     await settle();
     // 履歴グラフ（比較表示 OFF の既定では編集元のみ）が描画される（型専用 import で部品が消えた不具合の回帰確認）
-    expect(wrapper.findAll('[data-testid="graph-viewport"]')).toHaveLength(1);
+    expect(wrapper.findAll(GRAPH_VIEWPORT)).toHaveLength(1);
 
     await wrapper.find('[data-testid="add-replace-rule"]').trigger('click');
     expect(wrapper.findAll('[data-testid="replace-rule"]')).toHaveLength(1);

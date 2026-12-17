@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import type { CommitDetail, CommitMetadataOverride } from '@shared/types';
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { shortSha } from '../../format';
 import { usePlanStore } from '../../stores/plan';
 
 const props = defineProps<{ detail: CommitDetail | null }>();
 
 const plan = usePlanStore();
+const form = ref<HTMLElement | null>(null);
 type Field = keyof CommitMetadataOverride;
 const FIELDS: ReadonlyArray<{ key: Field; label: string }> = [
   { key: 'authorName', label: '作成者名' },
@@ -90,6 +91,19 @@ function resetAll(): void {
   });
 }
 
+/**
+ * 1. 処理名: 入力欄へのフォーカス
+ * 2. 処理概要: 最初の入力欄へフォーカスし、表示範囲へスクロールする。
+ * 3. 実装理由: 「メタデータを編集」からすぐ入力を始められるようにするため。
+ */
+function focus(): void {
+  const input = form.value?.querySelector<HTMLInputElement>('input');
+  input?.focus();
+  input?.scrollIntoView({ block: 'nearest' });
+}
+
+defineExpose({ focus });
+
 const currentValue = (field: Field): string => override.value[field] ?? original(field);
 const text = (event: Event): string => (event.target as HTMLInputElement).value;
 </script>
@@ -97,6 +111,7 @@ const text = (event: Event): string => (event.target as HTMLInputElement).value;
 <template>
   <div
     v-if="detail"
+    ref="form"
     class="commit-edit"
   >
     <p>コミット {{ shortSha(detail.sha) }}</p>

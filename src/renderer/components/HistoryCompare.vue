@@ -7,6 +7,7 @@ import { useHistoryView } from '../composables/useHistoryView';
 import { usePreferencesStore } from '../stores/preferences';
 import CommitDetailPanel from './CommitDetailPanel.vue';
 import HistoryGraph from './HistoryGraph.vue';
+import SplitHandle from './SplitHandle.vue';
 
 /** 選択した行に対応する編集元のコミット。 */
 export interface CommitSelection {
@@ -55,6 +56,37 @@ const selection = ref<{ side: HistorySide; index: number } | null>(null);
 const compareFrom = ref<number | null>(null);
 const following = ref(true);
 const currentIndex = ref<number | null>(null);
+const panes = ref<HTMLElement | null>(null);
+/** 比較表示での左（編集元）の幅の割合。 */
+const leftRatio = ref(0.5);
+/** コミット詳細の高さ（px）。 */
+const detailHeight = ref(260);
+const MIN_RATIO = 0.15;
+const MAX_RATIO = 0.85;
+const MIN_DETAIL_HEIGHT = 80;
+const leftStyle = computed(() => (props.compare ? { flex: `0 0 ${(leftRatio.value * 100).toFixed(1)}%` } : {}));
+
+/**
+ * 1. 処理名: 左右のグラフの幅の調整
+ * 2. 処理概要: 仕切りの移動量に合わせて左のグラフの幅の割合を変える（15〜85%）。
+ * 3. 実装理由: 編集元と編集後のどちらを広く見るかを利用者が選べるようにするため。
+ * @param delta 移動量（px）
+ */
+function resizePanes(delta: number): void {
+  const width = panes.value?.clientWidth ?? 0;
+  if (width <= 0) return;
+  leftRatio.value = Math.min(MAX_RATIO, Math.max(MIN_RATIO, leftRatio.value + delta / width));
+}
+
+/**
+ * 1. 処理名: コミット詳細の高さの調整
+ * 2. 処理概要: 仕切りの移動量に合わせてコミット詳細の高さを変える（上へ動かすと高くなる）。
+ * 3. 実装理由: グラフとコミット詳細の表示の配分を利用者が選べるようにするため。
+ * @param delta 移動量（px）
+ */
+function resizeDetail(delta: number): void {
+  detailHeight.value = Math.max(MIN_DETAIL_HEIGHT, detailHeight.value - delta);
+}
 
 /**
  * 1. 処理名: ビューの再読み込み
@@ -207,11 +239,15 @@ defineExpose({ reload });
     </div>
     <div
       v-if="view.info.value"
+      ref="panes"
       class="compare-panes"
       @wheel="following = false"
     >
       <HistoryGraph
         ref="leftGraph"
+        class="pane"
+        :style="leftStyle"
+        :view-key="view.info.value.viewId"
         v-model:scroll-top="leftScroll"
         title="編集元"
         :row-count="view.info.value.left.rowCount"
@@ -226,9 +262,17 @@ defineExpose({ reload });
         @select="(index: number, withCtrl: boolean) => select('left', index, withCtrl)"
         @close="selection = null"
       />
+      <SplitHandle
+        v-if="compare"
+        orientation="vertical"
+        label="編集元と編集後の幅を調整"
+        @resize="resizePanes"
+      />
       <HistoryGraph
         v-if="compare"
         ref="rightGraph"
+        class="pane"
+        :view-key="view.info.value.viewId"
         v-model:scroll-top="rightScroll"
         :title="rightTitle"
         :row-count="view.info.value.right.rowCount"
@@ -246,8 +290,16 @@ defineExpose({ reload });
         @close="selection = null"
       />
     </div>
+    <SplitHandle
+      v-if="view.info.value && selection"
+      orientation="horizontal"
+      label="グラフとコミット詳細の高さを調整"
+      @resize="resizeDetail"
+    />
     <CommitDetailPanel
       v-if="view.info.value && selection"
+      class="detail"
+      :style="{ height: `${detailHeight}px` }"
       :view-id="view.info.value.viewId"
       :side="selection.side"
       :index="selection.index"
@@ -274,13 +326,18 @@ defineExpose({ reload });
 }
 .compare-panes {
   display: flex;
-  gap: 8px;
+  gap: 4px;
   flex: 1;
-  min-height: 240px;
+  min-height: 120px;
+  min-width: 0;
 }
-.compare-panes > * {
+.pane {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
+}
+.detail {
+  flex: 0 0 auto;
 }
 .error {
   color: #cf222e;

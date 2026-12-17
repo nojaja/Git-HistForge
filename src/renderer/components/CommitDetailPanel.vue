@@ -215,7 +215,6 @@ const statLabel = (entry: FileChangeEntry): string =>
   padding: 8px;
   overflow: auto;
   font-size: 12px;
-  max-height: 45vh;
 }
 .detail-panel header {
   display: flex;
