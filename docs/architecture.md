@@ -16,9 +16,11 @@ flowchart TB
     end
 
     Preload["Preload Script (contextBridge IPC API)"]
+    McpClient["MCP Client\n(開発エージェント等)"]
 
     subgraph Main["Main Process (Node.js + TypeScript)"]
         IPC["IPC Handlers"]
+        MCP["MCP Server\n(Streamable HTTP, 127.0.0.1)"]
         SessionMgr["Session & Workspace Manager"]
         Planner["Plan Analyzer & Dry-Run Engine"]
         ReplayEngine["DAG Replay Orchestrator"]
@@ -36,6 +38,8 @@ flowchart TB
 
     Store <--> Preload <--> IPC
     IPC --> SessionMgr & Planner & ReplayEngine
+    McpClient -- "HTTP + Bearer token" --> MCP
+    MCP --> SessionMgr & Planner & ReplayEngine
     Planner --> GitAdapter & RuleApplier
     ReplayEngine --> GitAdapter & RuleApplier & TaskRunner & SessionMgr
     GitAdapter --> GitCLI --> FS
@@ -53,6 +57,7 @@ flowchart TB
 | フロントエンド | Vue 3 (`<script setup>`) + Pinia | 画面描画・状態管理 |
 | Git操作 | ローカル `git` CLI (`child_process.spawn`) | クローン、履歴解析、ツリー操作、コミット作成、タグ付け替え |
 | 永続化 | JSON + JSONL（ワークスペース配下） | セッション状態・編集レシピ・SHAマップ・実行ログ |
+| 外部操作 | MCP（`@modelcontextprotocol/sdk` + `zod`、Streamable HTTP） | 開発エージェント・テストからの GUI 同等操作（[ADR 0005](adr/0005-mcp-interface.md)） |
 | テスト | Vitest | ドメインロジック・ルール変換・Git統合テスト（一時リポジトリ利用） |
 | パッケージング | `electron-builder` | Windows（NSISインストーラ / Portable EXE）、Linux（AppImage定義） |
 
@@ -141,16 +146,19 @@ type SessionState = 'INITIALIZING' | 'PLANNING' | 'REPLAYING' | 'VERIFYING'
 | `task_start` | `runId`, `taskId`, `taskName`, `attempt`, `command`, `cwd`, `shell`, `envKeys` | 検証タスク開始（環境変数は**キー名のみ**） |
 | `output` | `runId`, `stream: 'stdout' \| 'stderr'`, `text` | 出力（UTF-8 デコード、行単位でまとめる） |
 | `run_end` | `runId`, `exitCode`, `signal`, `timedOut`, `killedByUser`, `durationMs` | git 操作・タスクの終了 |
+| `mcp_call` | `tool`, `clientName`, `resultCode`, `argsSummary` | MCP 経由の変更系操作（`docs/specs/mcp-interface.md` 第8節）。アクセストークンは記録しない |
 | `app` | `level: 'info' \| 'warn' \| 'error'`, `message`, `data?` | アプリの警告・エラー（ハッシュ解決不能、非マージ化等） |
 
 ### 3.2 アプリ単位の保存データ
 
 - `app.getPath('userData')/recent-workspaces.json`: 最近開いたワークスペースの絶対パス・最終状態・進捗・最終オープン時刻の一覧（最大20件）。認証情報や編集レシピは保存しない。
 - `app.getPath('userData')/ui-preferences.json`: 履歴グラフの列の表示有無・列幅、履歴比較の表示モード（行揃え / 独立）などの表示設定。ワークスペースには依存しない。
+- `app.getPath('userData')/mcp-settings.json`: MCP サーバーの有効／無効、待ち受けポート、アクセストークン（本アプリのローカル API 専用。Git の認証情報ではない）。
 
 ## 4. レイヤー責務
 
 - **Renderer (`src/renderer/`)**: 画面表示、ルール編集フォーム、履歴グラフ・履歴比較（仮想スクロール＋行単位のレーンSVG描画、`docs/specs/gui-views.md` 2.5節）、読み取り専用の差分表示、ログストリーミング表示。ファイルシステムや `child_process` には直接アクセスしない。レーンの計算は行わず、Main から受け取ったレイアウト結果を描画する。
+- **MCP (`src/main/mcp/`)**: MCP サーバー（`docs/specs/mcp-interface.md`）。IPC ハンドラと同格の入口で、ツールの入出力スキーマ定義と Application Service の呼び出しのみを行い、業務ロジックを持たない。Electron API に依存せず、Service を注入して組み立てる（Electron なしでテストできるようにするため）。HTTP の待ち受け・トークン認証・`Host` / `Origin` 検証もここで行う。
 - **Preload (`src/preload/`)**: `contextIsolation: true`, `nodeIntegration: false` のもと、型安全なIPC APIのみを `window.histforge` として公開する。
 - **Main - Application Service (`src/main/services/`)**:
   - `WorkspaceService`: ワークスペース初期化、`.source-mirror` 作成、`session.json` 読み書き。
@@ -179,6 +187,7 @@ git-histforge/
 │   ├── main/
 │   │   ├── index.ts            # Electronアプリ起動・ウィンドウ管理
 │   │   ├── ipc/                # IPCハンドラ登録
+│   │   ├── mcp/                # MCPサーバー（ツール定義・HTTP待ち受け・認証）
 │   │   ├── domain/             # 純粋ドメインロジック（DAG・ルール・状態遷移）
 │   │   ├── services/           # ユースケース実行（Workspace/Plan/Replay/Verify）
 │   │   └── infra/              # git CLI・FS・プロセス制御・OS抽象化
@@ -224,3 +233,12 @@ git-histforge/
 - **外部ツール連携**: 「外部ツールで開く」は `ExternalLauncher` 経由で `git difftool` または外部エディタを起動する。リポジトリをまたぐ対応比較では、両 blob を OS の一時ディレクトリへ書き出して `git difftool --no-index` で開き、アプリ終了時に一時ファイルを削除する。
 - **既存ツールのコードの扱い**: 類似ツールのソースコード・スタイルシートは流用せず、振る舞いの分析に基づいて独自に実装する（[ADR 0004](adr/0004-history-graph-rendering.md)）。
 
+## 9. MCP サーバーの処理方式
+
+- **起動形態**: GUI アプリの Main プロセス内で、MCP Streamable HTTP サーバーとして `127.0.0.1` のみで待ち受ける。既定は無効で、設定で有効化したときだけ起動する。画面なしの起動モードは持たない（[ADR 0005](adr/0005-mcp-interface.md)）。
+- **単一インスタンス**: Electron の single instance lock でアプリの二重起動を防ぎ、同一ワークスペースを複数プロセスから操作しない。
+- **認証**: `mcp-settings.json` のアクセストークンによる Bearer 認証（定数時間比較）と、`Host` / `Origin` ヘッダーの検証（DNS リバインディング対策）を、SDK のトランスポートへ渡す前に行う。
+- **操作の直列化**: GUI（IPC）と MCP の変更系操作は、Main プロセス内の単一の操作キューを通して順に実行する。状態の可否判定は状態マシン（`docs/domain.md` 第4節）で行う。参照系は直列化しない。
+- **GUI への反映**: Service が発行する状態変更・進捗・ログのイベントを、IPC 経由で Renderer へ通知する。操作の入口が GUI か MCP かで通知内容を変えない。
+- **長時間処理**: 取り込み・リプレイ・最終化は開始時点でツール応答を返し、進捗はポーリング系ツールと MCP の進捗通知で提供する。クライアントの切断で処理を止めない。
+- **テスト**: ツールのユニット・統合テストは、Service（またはテスト用の実装）を注入した MCP サーバーに SDK のメモリ内トランスポートで接続して行い、Electron を起動しない。HTTP 層（認証・`Host` / `Origin` 検証・ポート使用中の扱い）は空きポートで待ち受けて結合テストする。
