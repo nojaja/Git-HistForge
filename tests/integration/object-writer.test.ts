@@ -1,6 +1,6 @@
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildTreeFromFiles, hashGitObject } from '../../src/main/domain/git-object';
 import { GitCli } from '../../src/main/infra/git-cli';
 import { ObjectWriter } from '../../src/main/infra/object-writer';
@@ -14,8 +14,32 @@ describe('ObjectWriter（オブジェクトの書き込み）', () => {
   let writer: ObjectWriter;
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await writer?.close();
     await repo?.cleanup();
+  });
+
+  it('コミットの書き込みプロセスを再利用し、形式検査で終了しても後続の書き込みを続ける', async () => {
+    await setup();
+    const tree = await writer.writeNow('tree', Buffer.alloc(0));
+    const processes = vi.spyOn(git, 'spawnPersistent');
+    const identity = 'T <t@example.com> 1700000000 +0900';
+    const header = `tree ${tree}\nauthor ${identity}\ncommitter ${identity}\n\n`;
+    const legacy = Buffer.from('legacy\n');
+    const commits = [Buffer.from(`${header}first\n`), Buffer.from(`${header}second\n`), legacy];
+    for (const content of commits) writer.add('commit', hashGitObject('commit', content), content);
+    await writer.flush();
+    expect(processes).toHaveBeenCalledTimes(1);
+
+    const last = Buffer.from(`${header}last\n`);
+    const lastSha = hashGitObject('commit', last);
+    writer.add('commit', lastSha, last);
+    await writer.flush();
+    expect(processes).toHaveBeenCalledTimes(2);
+    for (const content of [legacy, last]) {
+      const sha = hashGitObject('commit', content);
+      expect((await git.run(['cat-file', 'commit', sha], { cwd: repo.path })).stdout).toEqual(content);
+    }
   });
 
   /** リポジトリと書き込み器を用意する。 */

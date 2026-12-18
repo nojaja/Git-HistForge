@@ -221,7 +221,7 @@ git-histforge/
 - **全 git 実行に共通で付与する環境**: `GIT_TERMINAL_PROMPT=0`（認証プロンプトによるハング防止。GCM 等のGUI認証は従来どおり動作）、`GIT_OPTIONAL_LOCKS=0`（入力リポジトリの index 更新など読み取り時の書き込みを防止）、`GIT_NO_REPLACE_OBJECTS=1`（`refs/replace/*` による履歴の差し替えを無視し、実際のオブジェクトで処理する）、`GIT_LFS_SKIP_SMUDGE=1`（チェックアウト時の LFS 本体ダウンロードを防止）、`-c core.quotepath=false`。
 - **出力リポジトリの初期設定**（`git init` 直後にローカル設定として書き込み、system / global 設定を上書きする）: `core.autocrlf=false`, `core.safecrlf=false`, `core.longpaths=true`（Windows）, `gc.auto=0`（リプレイ中の自動 gc 抑止）, `advice.detachedHead=false`, `core.hooksPath`（出力リポジトリの `.git/histforge-empty-hooks`（相対パスで設定）に空ディレクトリを作成して指定し、global 設定の hook がチェックアウト時に実行されないようにする）。最終化で `gc.auto` 設定は削除する。
 - **ソースミラーからのオブジェクト取り込み**: `git fetch <.source-mirror の絶対パス> +refs/*:refs/histforge/orig/*` を用い、`remote` 設定は作成しない。最終化時の除去手順は `docs/domain.md` 3.5節に従う。
-- **オブジェクト書き込み**: blob は `git hash-object -w --stdin`、tree は `git mktree`、commit / tag は生オブジェクトを `git hash-object -t <type> -w --stdin` で書き込み、メタデータをバイト単位で保持する。新しい git は書き込むオブジェクトの形式を検査するため、元履歴に含まれる非標準な形式（タイムゾーン表記等）で拒否された場合に限り `--literally` を付けて再実行し、元のバイト列を保持する。
+- **オブジェクト書き込み**: blob・tree・commit は一時ファイルを介して、種別ごとの常駐 `git hash-object -t <type> -w --no-filters --stdin-paths` で書き込む。tree は `--literally` を付ける。commit の常駐プロセスが失敗した場合は `--stdin` で単発実行し、Git がエラーを返したら `--literally` を付けて再試行する。tag も同じ単発の書き込みを使う。リプレイでは事前に計算した ID と書き込み結果を照合してからコミットを確定する（[ADR 0006](adr/0006-persistent-commit-writer.md)）。
 - **プロセス終了**: タイムアウト・ユーザー中断時に孫プロセス（`npm` 配下のテストランナー等）が残留しないよう、`ProcessTreeKiller` を通じてツリーごと終了させる。
 
 ## 8. 履歴グラフ表示の処理方式

@@ -6,10 +6,14 @@ import type { GitObjectKind, ObjectSink } from '../domain/git-object';
 import { type GitCli, GitCommandError } from './git-cli';
 import { PersistentProcess } from './persistent-process';
 
+type PathObjectKind = Exclude<GitObjectKind, 'tag'>;
+
+const PATH_ESCAPES: Readonly<Record<string, string>> = { '\\': '\\\\', '"': '\\"', '\r': '\\r', '\n': '\\n' };
+
 /**
  * 1. 処理名: 常駐ハッシュプロセス
  * 2. 処理概要: `git hash-object -w --stdin-paths` を常駐させ、ファイルパスを1行ずつ送って書き込んだ ID を受け取る。
- * 3. 実装理由: blob・tree を1つずつ git プロセスを起動して書き込むと遅いため、1プロセスで順に書き込むため。
+ * 3. 実装理由: blob・tree・commit を種別ごとの1プロセスで順に書き込むため。
  */
 class PathHasher extends PersistentProcess<Sha> {
   private buffer = '';
@@ -33,12 +37,13 @@ class PathHasher extends PersistentProcess<Sha> {
   /**
    * 1. 処理名: ファイルの書き込み
    * 2. 処理概要: ファイルパスを送り、書き込んだオブジェクトの ID を返す。
-   * 3. 実装理由: 一時ファイルに置いたオブジェクト内容を git へ書き込むため。
+   * 3. 実装理由: 改行や引用符を含むパスも Git が受け付ける C 形式の引用で1行として送るため。
    * @param path 一時ファイルの絶対パス
    * @returns オブジェクト ID
    */
   hash(path: string): Promise<Sha> {
-    return this.request(`${path}\n`);
+    const quoted = path.replace(/[\\"\r\n]/g, (character) => PATH_ESCAPES[character] ?? character);
+    return this.request(`"${quoted}"\n`);
   }
 
   /**
@@ -71,14 +76,14 @@ class PathHasher extends PersistentProcess<Sha> {
 /**
  * 1. 処理名: オブジェクト書き込み器
  * 2. 処理概要: ドメインロジックが作った blob・tree・commit・tag を受け取って溜め、flush で出力リポジトリへ書き込む。
- *    blob と tree は常駐プロセスへ一時ファイル経由で渡し、commit・tag は `hash-object --stdin` で書き込む
- *    （形式検査で拒否された場合だけ `--literally` で書き直す）。書き込んだ ID が計算した ID と異なれば例外とする。
+ *    blob・tree・commit は常駐プロセスへ一時ファイル経由で渡す。commit の常駐プロセスで失敗した場合と
+ *    tag は単発の形式検査付き書き込みを使う。書き込んだ ID が計算した ID と異なれば例外とする。
  * 3. 実装理由: 生のオブジェクトをバイト単位で保ったまま git CLI で書き込むため（docs/domain.md 2.3）。
  */
 export class ObjectWriter implements ObjectSink {
   private readonly pending = new Map<Sha, { type: GitObjectKind; content: Buffer }>();
   private readonly written = new Set<Sha>();
-  private readonly hashers = new Map<'blob' | 'tree', PathHasher>();
+  private readonly hashers = new Map<PathObjectKind, PathHasher>();
   private tempCount = 0;
 
   /**
@@ -151,20 +156,41 @@ export class ObjectWriter implements ObjectSink {
 
   /**
    * 1. 処理名: 種別ごとの書き込み
-   * 2. 処理概要: blob・tree は常駐プロセス、commit・tag は単発の hash-object で書き込む。
-   * 3. 実装理由: 件数の多い blob・tree だけ常駐プロセスで速くし、commit・tag は形式検査の結果で書き方を変えるため。
+   * 2. 処理概要: blob・tree・commit を一時ファイル経由で書き込み、使用後にファイルを削除する。tag は単発で書き込む。
+   * 3. 実装理由: 多数のオブジェクトを順に書き込みながら、少数のタグには従来の形式検査付き書き込みを使うため。
    * @param type オブジェクト種別
    * @param content オブジェクト内容
    * @returns 書き込んだ ID
    */
   private async write(type: GitObjectKind, content: Buffer): Promise<Sha> {
-    if (type === 'commit' || type === 'tag') return this.writeChecked(type, content);
+    if (type === 'tag') return this.writeChecked(type, content);
     const path = join(this.tempDir, `object-${this.tempCount++}`);
     await writeFile(path, content);
     try {
-      return await this.hasher(type).hash(path);
+      return await this.hashPath(type, path, content);
     } finally {
       await rm(path, { force: true });
+    }
+  }
+
+  /**
+   * 1. 処理名: 常駐プロセスでの書き込み
+   * 2. 処理概要: commit の要求が失敗したらプロセスを破棄し、その内容を単発コマンドで再試行する。
+   * 3. 実装理由: Git の形式検査で常駐プロセスが終了しても、従来の再試行を行い、次のコミットから常駐書き込みに戻るため。
+   * @param type オブジェクト種別
+   * @param path 一時ファイルのパス
+   * @param content 単発の再試行に渡す元のバイト列
+   * @returns 書き込んだ ID
+   */
+  private async hashPath(type: PathObjectKind, path: string, content: Buffer): Promise<Sha> {
+    const hasher = this.hasher(type);
+    try {
+      return await hasher.hash(path);
+    } catch (error) {
+      if (type !== 'commit') throw error;
+      if (this.hashers.get(type) === hasher) this.hashers.delete(type);
+      await hasher.close();
+      return this.writeChecked(type, content);
     }
   }
 
@@ -173,10 +199,10 @@ export class ObjectWriter implements ObjectSink {
    * 2. 処理概要: 種別ごとの常駐プロセスを必要になった時点で起動する。tree は組み立て済みの内容を
    *    そのまま保つため `--literally` で書き込む。
    * 3. 実装理由: 元の tree に含まれる古い形式のエントリ（ゼロ埋めのモード等）を形式検査で拒否させないため。
-   * @param type blob または tree
+   * @param type blob・tree・commit のいずれか
    * @returns 常駐プロセス
    */
-  private hasher(type: 'blob' | 'tree'): PathHasher {
+  private hasher(type: PathObjectKind): PathHasher {
     let hasher = this.hashers.get(type);
     if (!hasher) {
       const literally = type === 'tree' ? ['--literally'] : [];

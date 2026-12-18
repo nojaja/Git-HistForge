@@ -19,6 +19,7 @@
 - [adr/0003-history-rewrite-edge-case-rules.md](adr/0003-history-rewrite-edge-case-rules.md) — 縮退マージ・空コミット剪定・旧ハッシュ書き換え・旧オブジェクト除去等、履歴書き換えの境界条件に関する規則の採否判断
 - [adr/0004-history-graph-rendering.md](adr/0004-history-graph-rendering.md) — 履歴グラフの描画方式（Main側レイアウト・仮想スクロール）と編集前後の比較表示・読み取り専用差分の採用判断
 - [adr/0005-mcp-interface.md](adr/0005-mcp-interface.md) — GUI プロセス内の MCP サーバー（127.0.0.1 の Streamable HTTP・トークン認証・既定無効）による GUI 同等の外部操作の採用判断
+- [adr/0006-persistent-commit-writer.md](adr/0006-persistent-commit-writer.md) — コミット書き込みプロセスの再利用と非標準オブジェクトの再試行
 
 ### 機能仕様書 (`specs/`)
 

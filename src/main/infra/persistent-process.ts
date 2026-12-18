@@ -16,6 +16,7 @@ interface PendingRequest<T> {
 export abstract class PersistentProcess<T> {
   private readonly pending: PendingRequest<T>[] = [];
   private failure: Error | null = null;
+  private closed = false;
 
   /**
    * 1. 処理名: 常駐プロセスの監視開始
@@ -29,7 +30,10 @@ export abstract class PersistentProcess<T> {
     name: string,
   ) {
     child.on('error', (error) => this.fail(error));
-    child.on('close', () => this.fail(new Error(`${name} が終了しました${this.exitDetail()}`)));
+    child.on('close', () => {
+      this.closed = true;
+      this.fail(new Error(`${name} が終了しました${this.exitDetail()}`));
+    });
     child.stdin.on('error', (error) => this.fail(error));
   }
 
@@ -39,7 +43,7 @@ export abstract class PersistentProcess<T> {
    * 3. 実装理由: 処理の終了時にプロセスとファイルロックを残さないため。
    */
   async close(): Promise<void> {
-    if (this.child.exitCode !== null || this.child.signalCode !== null) return;
+    if (this.closed || this.child.exitCode !== null || this.child.signalCode !== null) return;
     const closed = once(this.child, 'close');
     this.child.stdin.end();
     await closed;
