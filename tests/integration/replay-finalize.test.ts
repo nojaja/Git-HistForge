@@ -1,3 +1,5 @@
+import { rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { CommitMapRecord } from '@shared/types';
 import { afterEach, describe, expect, it } from 'vitest';
 import { readJsonl } from '../../src/main/infra/jsonl-file';
@@ -7,6 +9,7 @@ import { createReplayFixture, type ReplayFixture } from '../helpers/replay-fixtu
 const SECRET = 'secret.key';
 const DELETE_SECRET = { id: 'del', enabled: true, kind: 'path' as const, pattern: SECRET };
 const LOG_FORMAT = '--format=%s|%P|%an|%ae|%ad|%cn|%ce|%cd';
+const FOR_EACH_REF = 'for-each-ref';
 
 describe('リプレイと最終化（docs/specs/replay-and-intervention.md 第5節 正常系）', () => {
   let fixture: ReplayFixture;
@@ -43,7 +46,7 @@ describe('リプレイと最終化（docs/specs/replay-and-intervention.md 第5�
 
     await fixture.service.start();
     expect(fixture.workspace.store.current.state).toBe('READY_TO_FINALIZE');
-    expect(await fixture.out(['for-each-ref', '--format=%(refname)', 'refs/histforge/'])).not.toBe('');
+    expect(await fixture.out([FOR_EACH_REF, '--format=%(refname)', 'refs/histforge/'])).not.toBe('');
     expect(await fixture.out(['cat-file', '-t', secretBlob])).toBe('blob');
 
     await fixture.service.finalize();
@@ -77,7 +80,7 @@ describe('リプレイと最終化（docs/specs/replay-and-intervention.md 第5�
     expect(await fixture.out(['log', '-1', '--format=%s', 'light'])).toBe(`fix after ${newAddKey.slice(0, 8)}`);
 
     expect(await fixture.out(['remote'])).toBe('');
-    expect(await fixture.out(['for-each-ref', 'refs/histforge/'])).toBe('');
+    expect(await fixture.out([FOR_EACH_REF, 'refs/histforge/'])).toBe('');
     expect(await fixture.out(['status', '--porcelain'])).toBe('');
     expect(await fixture.out(['symbolic-ref', '--short', 'HEAD'])).toBe('main');
     await expect(fixture.out(['cat-file', '-e', secretBlob])).rejects.toThrow();
@@ -104,6 +107,14 @@ describe('リプレイと最終化（docs/specs/replay-and-intervention.md 第5�
     await buildHistory();
     await fixture.saveRecipe({ deleteRules: [DELETE_SECRET] });
     await fixture.service.start();
+    const refLock = join(fixture.workspace.layout.outputRepo, '.git', 'refs', 'heads', 'main.lock');
+    await writeFile(refLock, '', { flag: 'wx' });
+    try {
+      await expect(fixture.service.finalize()).rejects.toThrow('main');
+      expect(await fixture.out([FOR_EACH_REF, 'refs/heads', 'refs/tags'])).toBe('');
+    } finally {
+      await rm(refLock, { force: true });
+    }
     await fixture.out(['remote', 'add', 'origin', 'https://example.com/repo.git']);
     await expect(fixture.service.finalize()).rejects.toThrow('リモート');
     expect(fixture.workspace.store.current).toMatchObject({ state: 'FAILED', lastError: { stage: 'finalizing' } });

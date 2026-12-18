@@ -124,9 +124,18 @@ describe('WorkspaceService（docs/specs/workspace-and-session.md 第4節）', ()
     expect(reopened.store.current.lastError).toMatchObject({ code: 'CANCELLED', stage: 'initializing' });
   });
 
-  it('作成済みのワークスペースは破棄できない', async () => {
+  it('作成済みのワークスペース（PLANNING）は破棄できない', async () => {
     const opened = await create();
     await expect(fixture.service.discard(opened.layout.root)).rejects.toMatchObject({ code: 'DISCARD_NOT_ALLOWED' });
+  });
+
+  it('完了済みのワークスペース（COMPLETED）は削除できる', async () => {
+    const opened = await create();
+    const file = join(opened.layout.root, SESSION_JSON);
+    const session = JSON.parse(await readFile(file, 'utf8')) as SessionFile;
+    await writeFile(file, JSON.stringify({ ...session, state: 'COMPLETED' }));
+    await fixture.service.discard(opened.layout.root);
+    await expect(stat(opened.layout.root)).rejects.toThrow();
   });
 
   describe('再開（docs/specs/workspace-and-session.md 3.4）', () => {

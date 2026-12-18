@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { storeToRefs } from 'pinia';
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import EnvironmentStatusBar from './components/EnvironmentStatusBar.vue';
 import SettingsDialog from './components/SettingsDialog.vue';
 import { STATE_LABELS } from './format';
@@ -23,6 +23,13 @@ const preferences = usePreferencesStore();
 const mcp = useMcpStore();
 const { view, screen, state } = storeToRefs(session);
 const settingsOpen = ref(false);
+const WORKFLOW_STEPS = [
+  { key: 'start', label: '1. 取り込み' },
+  { key: 'plan', label: '2. 計画' },
+  { key: 'replay', label: '3. リプレイ' },
+  { key: 'complete', label: '4. 完了' },
+] as const;
+const currentStepIndex = computed(() => WORKFLOW_STEPS.findIndex((step) => step.key === screen.value));
 
 watch(view, (next) => plan.syncFromSession(next), { immediate: true });
 watch(
@@ -75,10 +82,25 @@ async function closeWorkspace(): Promise<void> {
         v-if="view?.notices.dirtySource"
         class="notice"
       >取り込み元に未コミットの変更があります（取り込み対象外）</span>
+      <nav
+        class="workflow-stepper"
+        aria-label="ワークフロー進行状況"
+        data-testid="workflow-stepper"
+      >
+        <span
+          v-for="(step, idx) in WORKFLOW_STEPS"
+          :key="step.key"
+          :class="['step-pill', { active: screen === step.key, done: idx < currentStepIndex }]"
+          :data-testid="`step-${step.key}`"
+        >
+          {{ step.label }}
+        </span>
+      </nav>
       <span class="spacer" />
       <button
         v-if="view && screen !== 'replay'"
         type="button"
+        class="btn-secondary"
         data-testid="close-workspace"
         @click="closeWorkspace"
       >
@@ -86,6 +108,7 @@ async function closeWorkspace(): Promise<void> {
       </button>
       <button
         type="button"
+        class="btn-secondary"
         data-testid="open-settings"
         @click="settingsOpen = true"
       >
@@ -105,3 +128,31 @@ async function closeWorkspace(): Promise<void> {
     />
   </div>
 </template>
+
+<style scoped>
+.workflow-stepper {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.step-pill {
+  font-size: 11px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  color: var(--text-muted);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-muted);
+  white-space: nowrap;
+}
+.step-pill.active {
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: #ffffff;
+  font-weight: 600;
+}
+.step-pill.done {
+  background: var(--success-bg);
+  border-color: #86efac;
+  color: var(--success-fg);
+}
+</style>

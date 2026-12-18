@@ -1,17 +1,36 @@
 <script setup lang="ts">
 import { storeToRefs } from 'pinia';
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { call } from '../api';
 import { STATE_LABELS } from '../format';
 import { useEnvironmentStore } from '../stores/environment';
+import { usePreferencesStore } from '../stores/preferences';
 import { useSessionStore } from '../stores/session';
 
 const session = useSessionStore();
 const environment = useEnvironmentStore();
+const preferences = usePreferencesStore();
 const { recent, importing, importLog, error } = storeToRefs(session);
 const sourceUri = ref('');
 const parentDir = ref('');
 const workspaceName = ref('');
+
+watch(
+  () => preferences.ui?.lastParentDir ?? null,
+  (last) => {
+    if (last && parentDir.value === '') parentDir.value = last;
+  },
+  { immediate: true },
+);
+
+const workspacePathPreview = computed(() => {
+  const base = parentDir.value.trim();
+  const name = workspaceName.value.trim();
+  if (!base && !name) return '';
+  const sep = base.includes('\\') ? '\\' : '/';
+  const normalizedBase = base.replace(/[\\/]+$/, '');
+  return normalizedBase && name ? `${normalizedBase}${sep}${name}` : normalizedBase || name;
+});
 
 const canImport = computed(
   () =>
@@ -53,8 +72,12 @@ async function pickSource(): Promise<void> {
  * @returns 完了
  */
 async function pickParent(): Promise<void> {
-  const path = await pick('ワークスペースの保存先');
-  if (path) parentDir.value = path;
+  const path = await pick('ワークスペースの保存先（親フォルダ）');
+  if (!path) return;
+  parentDir.value = path;
+  await preferences.updateUi((value) => {
+    value.lastParentDir = path;
+  });
 }
 
 /**
@@ -83,21 +106,43 @@ async function startImport(): Promise<void> {
 }
 
 /**
- * 1. 処理名: ワークスペースの破棄
- * 2. 処理概要: 確認のうえ、初期化に失敗したワークスペースを削除する。
- * 3. 実装理由: 削除は取り消せないため。
+ * 1. 処理名: ワークスペースの削除・破棄
+ * 2. 処理概要: 確認のうえ、初期化失敗または完了済みのワークスペースを削除する。
+ * 3. 実装理由: 不要になったワークスペースフォルダ一式を安全に片付けるため（docs/specs/workspace-and-session.md 3.2）。
  * @param path ワークスペースのパス
+ * @param state ワークスペースの状態
  * @returns 完了
  */
-async function discard(path: string): Promise<void> {
-  if (window.confirm(`${path} を削除します。よろしいですか？`)) await session.discard(path);
+async function discard(path: string, state: string): Promise<void> {
+  const notice =
+    state === 'COMPLETED'
+      ? `${path}（出力リポジトリおよび .source-mirror/ を含む）を削除します。必要な成果物を移動・Push 済みか確認のうえ実行してください。`
+      : `${path} を削除します。よろしいですか？`;
+  if (window.confirm(notice)) await session.discard(path);
+}
+
+/**
+ * 1. 処理名: 削除可能状態の判定
+ * 2. 処理概要: 削除・破棄ボタンを表示してよいワークスペース状態かを返す。
+ * 3. 実装理由: 初期化失敗と完了済みのみ削除を許可するため。
+ * @param state ワークスペースの状態
+ * @returns 削除可能なら true
+ */
+function canDiscard(state: string): boolean {
+  return state === 'INITIALIZING' || state === 'FAILED' || state === 'COMPLETED';
 }
 </script>
 
 <template>
   <div class="start">
-    <section class="panel">
+    <section class="panel card">
       <h2>新しいワークスペース</h2>
+      <p
+        class="callout-info"
+        data-testid="non-destructive-notice"
+      >
+        非破壊設計：元リポジトリは変更されず、出力リポジトリにも <code>origin</code> は設定されません。
+      </p>
       <label>リポジトリ（HTTPS / SSH / ローカルフォルダ）
         <span class="row">
           <input
@@ -108,34 +153,44 @@ async function discard(path: string): Promise<void> {
           >
           <button
             type="button"
+            class="btn-secondary"
             @click="pickSource"
           >フォルダを選択</button>
         </span>
       </label>
-      <label>保存先フォルダ
+      <label>保存先親フォルダ（この配下に作業フォルダを作成します）
         <span class="row">
           <input
             :value="parentDir"
             type="text"
             readonly
+            placeholder="例: C:\workspaces"
             data-testid="parent-dir"
           >
           <button
             type="button"
+            class="btn-secondary"
             @click="pickParent"
           >選択</button>
         </span>
       </label>
-      <label>ワークスペース名
+      <label>ワークスペース名（作成フォルダ名 兼 出力リポジトリ名）
         <input
           v-model="workspaceName"
           type="text"
+          placeholder="例: my-repo-clean"
           data-testid="workspace-name"
         >
+        <span
+          v-if="workspacePathPreview"
+          class="path-preview"
+          data-testid="workspace-path-preview"
+        >作成先: <code>{{ workspacePathPreview }}</code></span>
       </label>
       <div class="row">
         <button
           type="button"
+          class="btn-primary"
           :disabled="!canImport"
           data-testid="start-import"
           @click="startImport"
@@ -145,6 +200,7 @@ async function discard(path: string): Promise<void> {
         <button
           v-if="importing"
           type="button"
+          class="btn-danger"
           @click="session.cancelImport()"
         >
           中断
@@ -163,40 +219,66 @@ async function discard(path: string): Promise<void> {
         {{ error }}
       </p>
     </section>
-    <section class="panel">
-      <h2>最近のワークスペース</h2>
-      <button
-        type="button"
-        @click="openExisting"
-      >
-        フォルダを開く
-      </button>
+    <section class="panel card">
+      <div class="panel-header">
+        <h2>最近のワークスペース</h2>
+        <button
+          type="button"
+          class="btn-secondary"
+          @click="openExisting"
+        >
+          フォルダを開く
+        </button>
+      </div>
       <ul class="recent">
         <li
           v-for="item in recent"
           :key="item.path"
+          class="recent-card"
           data-testid="recent-item"
         >
-          <button
-            type="button"
-            class="link"
-            :disabled="importing"
-            @click="session.open(item.path)"
-          >
-            {{ item.path }}
-          </button>
-          <span :class="['badge', item.state]">{{ STATE_LABELS[item.state] }}</span>
-          <span
-            v-if="item.progress"
-            class="progress"
-          >{{ item.progress.confirmed }} / {{ item.progress.total }} commits</span>
-          <button
-            v-if="item.state === 'INITIALIZING' || item.state === 'FAILED'"
-            type="button"
-            @click="discard(item.path)"
-          >
-            破棄
-          </button>
+          <div class="recent-main">
+            <div class="recent-top">
+              <button
+                type="button"
+                class="link"
+                :disabled="importing"
+                @click="session.open(item.path)"
+              >
+                {{ item.path }}
+              </button>
+              <span :class="['badge', item.state]">{{ STATE_LABELS[item.state] }}</span>
+            </div>
+            <div
+              v-if="item.progress"
+              class="recent-progress"
+            >
+              <progress
+                :value="item.progress.confirmed"
+                :max="item.progress.total || 1"
+              />
+              <span class="progress">{{ item.progress.confirmed }} / {{ item.progress.total }} commits</span>
+            </div>
+          </div>
+          <div class="recent-actions">
+            <button
+              type="button"
+              class="btn-secondary"
+              :disabled="importing"
+              @click="session.open(item.path)"
+            >
+              開く
+            </button>
+            <button
+              v-if="canDiscard(item.state)"
+              type="button"
+              class="btn-danger"
+              data-testid="discard-workspace"
+              @click="discard(item.path, item.state)"
+            >
+              削除
+            </button>
+          </div>
         </li>
       </ul>
     </section>
@@ -209,16 +291,48 @@ async function discard(path: string): Promise<void> {
   grid-template-columns: 1fr 1fr;
   gap: 16px;
   padding: 16px;
+  max-width: 1200px;
+  margin: 0 auto;
+}
+.card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  padding: 16px;
 }
 .panel {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
+}
+.panel h2 {
+  margin: 0 0 4px;
+  font-size: 16px;
+}
+.panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.callout-info {
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--accent-soft);
+  border: 1px solid #bfdbfe;
+  border-radius: var(--radius-md);
+  color: #1e3a8a;
+  font-size: 12px;
 }
 label {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
+  font-weight: 500;
+}
+.path-preview {
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-weight: normal;
 }
 .row {
   display: flex;
@@ -230,44 +344,87 @@ label {
 .import-log {
   max-height: 200px;
   overflow: auto;
-  background: #f6f8fa;
+  background: #0f172a;
+  color: #e2e8f0;
+  border-radius: var(--radius-md);
   font-size: 12px;
-  padding: 6px;
+  padding: 8px;
 }
 .recent {
   list-style: none;
   padding: 0;
-}
-.recent li {
+  margin: 0;
   display: flex;
+  flex-direction: column;
   gap: 8px;
+}
+.recent-card {
+  display: flex;
+  gap: 10px;
   align-items: center;
-  padding: 4px 0;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border: 1px solid var(--border-muted);
+  border-radius: var(--radius-md);
+  background: var(--bg-canvas);
+}
+.recent-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.recent-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.recent-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.recent-progress progress {
+  width: 120px;
+  height: 8px;
+}
+.recent-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
 }
 .link {
   background: none;
   border: none;
-  color: #0969da;
+  padding: 0;
+  color: var(--accent-primary);
   cursor: pointer;
   text-align: left;
+  font-weight: 600;
+  word-break: break-all;
 }
 .badge {
   font-size: 11px;
-  padding: 1px 6px;
-  border-radius: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
   background: #ddf4ff;
+  font-weight: 600;
 }
 .badge.FAILED {
-  background: #ffebe9;
+  background: var(--danger-bg);
+  color: var(--danger-fg);
 }
 .badge.COMPLETED {
-  background: #dafbe1;
+  background: var(--success-bg);
+  color: var(--success-fg);
 }
 .progress {
-  font-size: 12px;
-  color: #57606a;
+  font-size: 11px;
+  color: var(--text-secondary);
 }
 .error {
-  color: #cf222e;
+  color: var(--danger-fg);
 }
 </style>

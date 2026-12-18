@@ -1,6 +1,6 @@
 import { mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import type { GitEnvironment, SessionFile, SourceInfo } from '@shared/types';
+import type { CommitMapRecord, GitEnvironment, SessionFile, SourceInfo } from '@shared/types';
 import { SESSION_SCHEMA_VERSION } from '@shared/types';
 import { createDefaultRecipe, createDefaultVerificationConfig } from '../domain/session-defaults';
 import { parseSessionFile, SessionFormatError } from '../domain/session-file';
@@ -504,9 +504,10 @@ export class WorkspaceService {
     const session = await this.readSession(root);
     const layout = workspaceLayout(root, session.workspace.repoDirName);
     const logger = await ExecutionLogger.open(layout.executionLog, this.deps.now);
-    if ((await readJsonl(layout.commitMap)).truncatedBytes > 0) await repairJsonlTail(layout.commitMap);
+    const { records, truncatedBytes } = await readJsonl<CommitMapRecord>(layout.commitMap);
+    if (truncatedBytes > 0) await repairJsonlTail(layout.commitMap);
     const store = new SessionStore(layout.sessionFile, session, logger, this.deps.now);
-    await this.recover(store);
+    await this.recover(store, records);
     await this.touchRecent(root, store.current);
     return { layout, store, logger, notices: {} };
   }
@@ -516,17 +517,25 @@ export class WorkspaceService {
    * 2. 処理概要: 処理中の状態のまま終了したセッションを、PAUSED_USER（リプレイ・検証中）または FAILED（初期化・最終化中）へ遷移させる。
    * 3. 実装理由: 中断地点から安全に再開する、または失敗として扱うため。
    * @param store セッション保存器
+   * @param records 末尾の不完全な行を除く確定記録
    */
-  private async recover(store: SessionStore): Promise<void> {
+  private async recover(store: SessionStore, records: readonly CommitMapRecord[]): Promise<void> {
     const action = recoverStateOnOpen(store.current.state);
     const at = this.deps.now().toISOString();
     const note = '強制終了からの復旧';
     if (action.kind === 'paused_user') {
+      const current = store.current.replay?.current ?? null;
+      const currentConfirmed = current !== null && records.some((record) => record.origSha === current.origSha);
       await store.transition('PAUSED_USER', {
         note,
         patch: (session) => ({
           ...session,
-          replay: session.replay && { ...session.replay, pause: { reason: 'user', recoveredFromCrash: true, at } },
+          replay: session.replay && {
+            ...session.replay,
+            confirmedCount: records.length,
+            current: currentConfirmed ? null : current,
+            pause: { reason: 'user', recoveredFromCrash: true, at },
+          },
         }),
       });
     } else if (action.kind === 'failed') {
@@ -541,16 +550,21 @@ export class WorkspaceService {
   }
 
   /**
-   * 1. 処理名: 不完全なワークスペースの破棄
-   * 2. 処理概要: 初期化に失敗したワークスペース（FAILED・段階 initializing）だけを削除し、最近の一覧から除く。
-   * 3. 実装理由: 取り込み失敗時に残った不完全なワークスペースを利用者の選択で片付けるため。作業済みのワークスペースは誤って消さない。
+   * 1. 処理名: 不要または不完全なワークスペースの削除
+   * 2. 処理概要: 初期化に失敗したワークスペース（FAILED・段階 initializing）または完了済み（COMPLETED）を削除し、最近の一覧から除く。
+   * 3. 実装理由: 取り込み失敗や完了後に不要となったワークスペースを利用者の選択で片付けるため。作業中のワークスペースは誤って消さない。
    * @param path ワークスペースのパス
    */
   async discard(path: string): Promise<void> {
     const root = resolve(path);
     const session = await this.readSession(root);
-    if (session.state !== 'FAILED' || session.lastError?.stage !== 'initializing') {
-      throw new WorkspaceError('DISCARD_NOT_ALLOWED', '初期化に失敗したワークスペースだけを破棄できます');
+    const isInitFailed = session.state === 'FAILED' && session.lastError?.stage === 'initializing';
+    const isCompleted = session.state === 'COMPLETED';
+    if (!isInitFailed && !isCompleted) {
+      throw new WorkspaceError(
+        'DISCARD_NOT_ALLOWED',
+        '初期化失敗または完了済みのワークスペースだけを破棄・削除できます',
+      );
     }
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     await this.deps.recent.remove(root);

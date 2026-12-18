@@ -65,17 +65,20 @@ describe('設定の正規化', () => {
       columnWidths: DEFAULT_COLUMN_WIDTHS,
       compareMode: 'aligned',
       showTags: true,
+      lastParentDir: null,
     });
     const normalized = normalizeUiPreferences({
       visibleColumns: { date: false, author: 'no' },
       columnWidths: { date: 10, author: 99999, commit: 120.6, description: 'x' },
       compareMode: 'independent',
       showTags: false,
+      lastParentDir: 'C:\\workspaces',
     });
     expect(normalized.visibleColumns).toEqual({ date: false, author: true, commit: true });
     expect(normalized.columnWidths).toEqual({ description: 480, date: 40, author: 2000, commit: 121 });
     expect(normalized.compareMode).toBe('independent');
     expect(normalized.showTags).toBe(false);
+    expect(normalized.lastParentDir).toBe('C:\\workspaces');
   });
 
   it.each<[string, unknown, { enabled: boolean; port: number; token: string | null }]>([

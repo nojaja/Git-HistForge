@@ -124,31 +124,46 @@ function toggleMessage(): void {
         {{ collision.path }} ← {{ collision.sources.join(', ') }}
       </li>
     </ul>
-    <div class="buttons">
-      <button
-        type="button"
-        @click="openExternal('outputRepo', 'editor')"
-      >
-        出力リポジトリを外部エディタで開く
-      </button>
-      <button
-        type="button"
-        @click="openExternal('outputRepo', 'folder')"
-      >
-        フォルダを開く
-      </button>
-      <button
-        type="button"
-        @click="openExternal('scriptDir', 'folder')"
-      >
-        script/ を開く
-      </button>
-    </div>
-    <div class="changes">
-      <div class="changes-header">
-        <strong>作業ツリーの変更（{{ changes.length }}）</strong>
+    <div
+      class="step-block"
+      data-testid="intervention-step-1"
+    >
+      <div class="step-title">
+        Step 1: 外部ツールで修正
+      </div>
+      <div class="buttons">
         <button
           type="button"
+          class="btn-secondary"
+          @click="openExternal('outputRepo', 'editor')"
+        >
+          出力リポジトリを外部エディタで開く
+        </button>
+        <button
+          type="button"
+          class="btn-secondary"
+          @click="openExternal('outputRepo', 'folder')"
+        >
+          フォルダを開く
+        </button>
+        <button
+          type="button"
+          class="btn-secondary"
+          @click="openExternal('scriptDir', 'folder')"
+        >
+          script/ を開く
+        </button>
+      </div>
+    </div>
+    <div
+      class="changes step-block"
+      data-testid="intervention-step-2"
+    >
+      <div class="changes-header">
+        <span class="step-title">Step 2: 作業ツリーの変更確認（{{ changes.length }}）</span>
+        <button
+          type="button"
+          class="btn-secondary"
           @click="replay.refreshChanges()"
         >
           更新
@@ -167,68 +182,81 @@ function toggleMessage(): void {
         <code>{{ change.status }}</code> {{ change.path }}
       </label>
     </div>
-    <template v-if="state === 'PAUSED_VERIFY_FAILED'">
-      <label><input
-        type="checkbox"
-        :checked="editMessage"
-        @change="toggleMessage"
-      >コミットメッセージも変更する</label>
-      <textarea
-        v-if="editMessage"
-        v-model="message"
-        rows="4"
-      />
-      <div class="buttons">
+    <div
+      class="step-block"
+      data-testid="intervention-step-3"
+    >
+      <div class="step-title">
+        Step 3: 修正を反映して再開
+      </div>
+      <template v-if="state === 'PAUSED_VERIFY_FAILED'">
+        <label><input
+          type="checkbox"
+          :checked="editMessage"
+          @change="toggleMessage"
+        >コミットメッセージも変更する</label>
+        <textarea
+          v-if="editMessage"
+          v-model="message"
+          rows="4"
+        />
+        <div class="buttons">
+          <button
+            type="button"
+            class="btn-primary"
+            :disabled="running !== null"
+            data-testid="action-retry"
+            @click="retry"
+          >
+            変更を取り込んで再コミット＆再検証
+          </button>
+          <button
+            type="button"
+            class="btn-secondary"
+            :disabled="running !== null"
+            @click="replay.act('replay:rerun')"
+          >
+            検証のみ再実行
+          </button>
+          <button
+            type="button"
+            class="btn-ghost skip-link"
+            :disabled="running !== null"
+            data-testid="action-skip"
+            @click="skip"
+          >
+            この検証をスキップして続行
+          </button>
+        </div>
+      </template>
+      <div
+        v-else-if="state === 'PAUSED_CONFLICT'"
+        class="buttons"
+      >
         <button
           type="button"
+          class="btn-primary"
           :disabled="running !== null"
-          data-testid="action-retry"
-          @click="retry"
+          data-testid="action-resolve"
+          @click="resolve"
         >
-          変更を取り込んで再コミット＆再検証
-        </button>
-        <button
-          type="button"
-          :disabled="running !== null"
-          @click="replay.act('replay:rerun')"
-        >
-          検証のみ再実行
-        </button>
-        <button
-          type="button"
-          :disabled="running !== null"
-          data-testid="action-skip"
-          @click="skip"
-        >
-          この検証をスキップして続行
+          解消済みとしてコミット＆続行
         </button>
       </div>
-    </template>
-    <div
-      v-else-if="state === 'PAUSED_CONFLICT'"
-      class="buttons"
-    >
-      <button
-        type="button"
-        :disabled="running !== null"
-        data-testid="action-resolve"
-        @click="resolve"
+      <div
+        v-else-if="state === 'PAUSED_USER'"
+        class="buttons"
       >
-        解消済みとしてコミット＆続行
-      </button>
-    </div>
-    <div
-      v-else-if="state === 'PAUSED_USER'"
-      class="buttons"
-    >
-      <button
-        type="button"
-        :disabled="running !== null"
-        data-testid="action-resume"
-        @click="replay.act('replay:resume')"
-      >
-        リプレイ再開
-      </button>
+        <button
+          type="button"
+          class="btn-primary"
+          :disabled="running !== null"
+          data-testid="action-resume"
+          @click="replay.act('replay:resume')"
+        >
+          リプレイ再開
+        </button>
+      </div>
     </div>
     <p
       v-if="error || openError"
@@ -249,14 +277,33 @@ function toggleMessage(): void {
 
 <style scoped>
 .intervention {
-  border: 1px solid #d0d7de;
-  padding: 8px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  padding: 10px;
   font-size: 13px;
   overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 .intervention.active {
-  border-color: #bf8700;
-  background: #fff8c5;
+  border: 2px solid #d4a72c;
+  background: #fffbeb;
+}
+.step-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.step-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.skip-link {
+  color: var(--warning-fg);
+  font-size: 12px;
 }
 h3 {
   margin: 0 0 4px;

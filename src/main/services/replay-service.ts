@@ -819,9 +819,7 @@ export class ReplayService {
       },
       this.deps.now().toISOString(),
     );
-    await this.deps.workspace.store.update((session) =>
-      withReplay(session, { confirmedCount: runtime.records.length, current: null }),
-    );
+    await this.deps.workspace.store.recordReplayProgress(runtime.records.length);
   }
 
   /**

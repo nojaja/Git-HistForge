@@ -94,9 +94,40 @@ async function copy(command: string): Promise<void> {
       v-if="tab === 'summary' && result && paths"
       class="summary"
     >
-      <section>
-        <h3>出力リポジトリ</h3>
-        <code data-testid="output-path">{{ paths.outputRepo }}</code>
+      <section
+        class="safety-card"
+        data-testid="safety-card"
+      >
+        <div class="safety-head">
+          <div>
+            <h3>出力リポジトリ（履歴書き換え完了）</h3>
+            <code data-testid="output-path">{{ paths.outputRepo }}</code>
+          </div>
+          <div class="buttons">
+            <button
+              type="button"
+              class="btn-primary"
+              @click="openExternal('outputRepo', 'editor')"
+            >
+              外部エディタで開く
+            </button>
+            <button
+              type="button"
+              class="btn-secondary"
+              @click="openExternal('outputRepo', 'folder')"
+            >
+              フォルダを開く
+            </button>
+            <button
+              type="button"
+              class="btn-secondary"
+              data-testid="open-terminal"
+              @click="openExternal('outputRepo', 'terminal')"
+            >
+              ターミナルで開く
+            </button>
+          </div>
+        </div>
         <div class="badges">
           <span
             v-if="result.remoteVerifiedEmpty"
@@ -109,55 +140,47 @@ async function copy(command: string): Promise<void> {
             data-testid="purge-badge"
           >旧オブジェクト除去: 確認済み</span>
         </div>
-        <div class="buttons">
-          <button
-            type="button"
-            @click="openExternal('outputRepo', 'editor')"
-          >
-            外部エディタで開く
-          </button>
-          <button
-            type="button"
-            @click="openExternal('outputRepo', 'folder')"
-          >
-            フォルダを開く
-          </button>
-          <button
-            type="button"
-            data-testid="open-terminal"
-            @click="openExternal('outputRepo', 'terminal')"
-          >
-            ターミナルで開く
-          </button>
-        </div>
       </section>
-      <section
-        class="warning"
-        data-testid="mirror-warning"
-      >
-        ワークスペース内の <code>.source-mirror/</code> には、削除・置換する前の内容（秘密情報を含む）が残っています。共有・配布するときは、ワークスペースごとではなく出力リポジトリだけを渡してください。
-        <button
-          type="button"
-          @click="openExternal('workspace', 'folder')"
-        >
-          ワークスペースフォルダを開く
-        </button>
-      </section>
-      <section>
-        <h3>集計</h3>
-        <table>
-          <tbody>
-            <tr
+      <div class="dashboard-row">
+        <section class="card">
+          <h3>Summary Grid</h3>
+          <div
+            class="kpi-grid"
+            data-testid="summary-grid"
+          >
+            <div
               v-for="item in counts"
               :key="item.label"
+              class="kpi-tile"
             >
-              <th>{{ item.label }}</th>
-              <td>{{ item.value }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
-      <section>
+              <span class="kpi-label">{{ item.label }}</span>
+              <strong class="kpi-value">{{ item.value }}</strong>
+            </div>
+          </div>
+        </section>
+        <section
+          class="card"
+          data-testid="push-guide"
+        >
+          <h3>確認と push（手動で実行してください）</h3>
+          <div
+            v-for="(command, index) in commands"
+            :key="command"
+            class="command-step"
+          >
+            <span class="step-num">{{ index + 1 }}</span>
+            <code>{{ command }}</code>
+            <button
+              type="button"
+              class="btn-secondary"
+              @click="copy(command)"
+            >
+              {{ copied === command ? 'コピーしました' : 'コピー' }}
+            </button>
+          </div>
+        </section>
+      </div>
+      <section class="card">
         <h3>参照の対応</h3>
         <table>
           <tbody>
@@ -180,21 +203,18 @@ async function copy(command: string): Promise<void> {
           </li>
         </ul>
       </section>
-      <section>
-        <h3>確認と push（手動で実行してください）</h3>
-        <div
-          v-for="command in commands"
-          :key="command"
-          class="command"
+      <section
+        class="warning"
+        data-testid="mirror-warning"
+      >
+        <span>ワークスペース内の <code>.source-mirror/</code> には、削除・置換する前の内容（秘密情報を含む）が残っています。共有・配布するときは、ワークスペースごとではなく出力リポジトリだけを渡してください。</span>
+        <button
+          type="button"
+          class="btn-secondary"
+          @click="openExternal('workspace', 'folder')"
         >
-          <code>{{ command }}</code>
-          <button
-            type="button"
-            @click="copy(command)"
-          >
-            {{ copied === command ? 'コピーしました' : 'コピー' }}
-          </button>
-        </div>
+          ワークスペースフォルダを開く
+        </button>
       </section>
       <p
         v-if="openError"
@@ -233,10 +253,101 @@ async function copy(command: string): Promise<void> {
 }
 .summary {
   overflow: auto;
-  padding: 8px 16px;
+  padding: 12px 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+.safety-card {
+  background: #f0fdf4;
+  border: 1px solid #86efac;
+  border-radius: var(--radius-lg);
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.safety-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.safety-card h3,
+.card h3 {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+.card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  padding: 12px 16px;
+}
+.dashboard-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.kpi-tile {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-muted);
+  border-radius: var(--radius-md);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.kpi-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.kpi-value {
+  font-size: 16px;
+  color: var(--text-primary);
+}
+.command-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.command-step code {
+  flex: 1;
+  background: var(--bg-subtle);
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+.step-num {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.warning {
+  background: var(--warning-bg);
+  border: 1px solid #d4a72c;
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
 }
 .history {
   flex: 1;
@@ -247,19 +358,15 @@ async function copy(command: string): Promise<void> {
 .buttons {
   display: flex;
   gap: 8px;
-  margin-top: 6px;
+  flex-wrap: wrap;
 }
 .badge.ok {
-  background: #dafbe1;
-  border: 1px solid #4ac26b;
-  padding: 2px 8px;
-  border-radius: 10px;
+  background: var(--success-bg);
+  color: var(--success-fg);
+  padding: 2px 10px;
+  border-radius: 999px;
   font-size: 12px;
-}
-.warning {
-  background: #fff8c5;
-  border: 1px solid #d4a72c;
-  padding: 8px;
+  font-weight: 600;
 }
 th {
   text-align: left;

@@ -21,6 +21,8 @@ export interface UiPreferences {
   compareMode: CompareMode;
   /** 履歴グラフにタグのラベルを表示する（既定 true）。 */
   showTags: boolean;
+  /** 前回使用したワークスペース保存先親フォルダ（未設定は null）。 */
+  lastParentDir: string | null;
 }
 
 /** MCP サーバーの設定（userData/mcp-settings.json、docs/specs/mcp-interface.md 3.1・3.2）。 */

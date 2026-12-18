@@ -1,9 +1,9 @@
-import { chmod, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { CommitMapRecord, VerificationTask } from '@shared/types';
 import { afterEach, describe, expect, it } from 'vitest';
 import { readJsonl } from '../../src/main/infra/jsonl-file';
-import { createReplayFixture, inRepoTask, NODE, type ReplayFixture } from '../helpers/replay-fixture';
+import { createReplayFixture, failIfContains, inRepoTask, NODE, type ReplayFixture } from '../helpers/replay-fixture';
 
 const SECRET = 'secret.key';
 const APP = 'app.txt';
@@ -125,19 +125,36 @@ describe('リプレイの境界条件', () => {
     expect(fixture.workspace.store.current.state).toBe(READY);
   }, 60_000);
 
-  it('検証中に強制終了したセッションは PAUSED_USER として開き、再開できる', async () => {
+  it('強制終了で保存されなかった進捗を確定ログから復元し、未確定コミットから再開できる', async () => {
     fixture = await createReplayFixture(async (repo) => {
-      await repo.commit({ [APP]: 'BAD\n' }, 'init');
+      await repo.commit({ [APP]: 'ok\n' }, 'init');
+      await repo.commit({ [APP]: 'BAD\n' }, 'second');
     });
-    await fixture.setVerification({ mode: 'all_commits', tasks: [inRepoTask('fail', `${NODE} -e "process.exit(2)"`)] });
+    await fixture.setVerification({ mode: 'all_commits', tasks: [inRepoTask('fail', failIfContains(APP, 'BAD'))] });
     await fixture.service.start();
-    await fixture.workspace.store.update((session) => ({ ...session, state: 'VERIFYING' }));
+    const { store, layout } = fixture.workspace;
+    const beforeCrash = store.current.replay;
+    expect(beforeCrash?.confirmedCount).toBe(1);
+    expect(beforeCrash?.current?.origSha).toBe(await fixture.source.run(['rev-parse', 'HEAD']));
+    await store.update((session) => ({
+      ...session,
+      state: 'VERIFYING',
+      replay: beforeCrash && { ...beforeCrash, confirmedCount: 0 },
+    }));
+    await appendFile(layout.commitMap, '{"seq":2');
     await fixture.writeOutput('leftover.tmp', 'x');
     await fixture.reopen();
     expect(fixture.workspace.store.current).toMatchObject({ state: 'PAUSED_USER' });
+    expect(fixture.workspace.store.current.replay).toMatchObject({
+      confirmedCount: 1,
+      current: beforeCrash?.current,
+      pause: { recoveredFromCrash: true },
+    });
     await fixture.setVerification({ tasks: [inRepoTask('pass', PASS)] });
     await fixture.service.resume();
     expect(fixture.workspace.store.current.state).toBe(READY);
+    expect(fixture.workspace.store.current.replay?.confirmedCount).toBe(2);
+    expect((await records(fixture)).map((record) => record.seq)).toEqual([1, 2]);
     expect(await fixture.out(['status', '--porcelain'])).toBe('');
   }, 60_000);
 

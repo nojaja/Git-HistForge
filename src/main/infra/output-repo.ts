@@ -222,14 +222,18 @@ export class OutputRepo {
   }
 
   /**
-   * 1. 処理名: 参照の更新
-   * 2. 処理概要: 参照を指定オブジェクトへ向ける（なければ作る）。
-   * 3. 実装理由: 最終化でブランチ・タグを新しい履歴へ付け替えるため。
-   * @param ref 参照名
-   * @param sha オブジェクト ID
+   * 1. 処理名: 参照の一括更新
+   * 2. 処理概要: ブランチ・タグの更新を1回の Git トランザクションで実行する。
+   * 3. 実装理由: 参照ごとの起動を省き、更新できない参照があれば公開前に失敗させるため。
+   * @param updates 参照名から更新先オブジェクト ID への対応
    */
-  async updateRef(ref: string, sha: Sha): Promise<void> {
-    await this.run([UPDATE_REF, ref, sha]);
+  async updateRefs(updates: ReadonlyMap<string, Sha>): Promise<void> {
+    if (updates.size === 0) return;
+    const commands = Array.from(updates, ([ref, sha]) => {
+      if (ref.includes('\0') || sha.includes('\0')) throw new Error('参照の一括更新に不正な入力があります');
+      return `update ${ref}\0${sha}\0\0`;
+    });
+    await this.run([UPDATE_REF, '--stdin', '-z'], commands.join(''));
   }
 
   /**

@@ -37,7 +37,7 @@ async function copy(): Promise<void> {
 </script>
 
 <template>
-  <section class="log-viewer">
+  <section class="log-viewer log-dark">
     <header>
       <strong>実行ログ</strong>
       <label><input
@@ -78,15 +78,26 @@ async function copy(): Promise<void> {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border: 1px solid #d0d7de;
+  border: 1px solid #334155;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: #0f172a;
+  color: #e2e8f0;
 }
 header {
   display: flex;
   gap: 12px;
   align-items: center;
-  padding: 4px 8px;
+  padding: 6px 10px;
   font-size: 12px;
-  background: #f6f8fa;
+  background: #1e293b;
+  border-bottom: 1px solid #334155;
+}
+header button {
+  background: #334155;
+  border-color: #475569;
+  color: #f8fafc;
+  padding: 2px 8px;
 }
 .log-lines {
   flex: 1;
@@ -94,10 +105,11 @@ header {
   font-family: Consolas, 'Courier New', monospace;
   font-size: 12px;
   white-space: pre-wrap;
-  padding: 4px 8px;
+  padding: 8px 10px;
+  line-height: 1.45;
 }
 .at {
-  color: #6e7781;
+  color: #94a3b8;
   margin-right: 6px;
 }
 .label {
@@ -106,15 +118,16 @@ header {
 }
 .tone-stderr,
 .tone-warn {
-  color: #9a6700;
+  color: #fbbf24;
 }
 .tone-error {
-  color: #cf222e;
+  color: #f87171;
+  font-weight: 600;
 }
 .tone-mcp {
-  color: #8250df;
+  color: #c084fc;
 }
 .tone-state {
-  color: #0969da;
+  color: #60a5fa;
 }
 </style>

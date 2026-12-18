@@ -115,8 +115,10 @@ export async function finalizeOutput(input: FinalizeInput): Promise<CompletionSu
     ...branches,
     ...tags.map((tag) => ({ ref: `${TAGS}${tag.name}`, from: tag.targetSha, to: newShaOf(tag.targetSha) })),
   ];
-  for (const entry of branches) if (entry.to !== null) await repo.updateRef(entry.ref, entry.to);
-  const retargeted = await retagAll(input, tags, newShaOf, records);
+  const tagUpdates = await prepareTags(input, tags, newShaOf, records);
+  const updates = new Map(tagUpdates);
+  for (const entry of branches) if (entry.to !== null) updates.set(entry.ref, entry.to);
+  await repo.updateRefs(updates);
   await checkoutDefault(repo, input, branches);
   await repo.deleteRefs(HIDDEN_REF_PREFIX);
   await repo.unsetConfig('gc.auto');
@@ -127,7 +129,7 @@ export async function finalizeOutput(input: FinalizeInput): Promise<CompletionSu
   if ((await repo.remotes()).length > 0) throw new Error('出力リポジトリにリモートが設定されています');
   return summarizeCompletion(records, {
     refMap,
-    tagsRetargeted: retargeted,
+    tagsRetargeted: tagUpdates.length,
     firstChangedCommits,
     purgeVerified: remaining.length === 0,
     remoteVerifiedEmpty: true,
@@ -135,23 +137,22 @@ export async function finalizeOutput(input: FinalizeInput): Promise<CompletionSu
 }
 
 /**
- * 1. 処理名: タグの付け替え
- * 2. 処理概要: 対象タグを新しいコミットへ付け替える（軽量タグは参照のみ、注釈付きタグは再作成）。
- *    指す先がドロップで消えたタグは作成しない。
- * 3. 実装理由: 付け替え規則（docs/domain.md 2.4）を実装し、付け替えた件数を完了サマリへ記録するため。
+ * 1. 処理名: タグの付け替え準備
+ * 2. 処理概要: 軽量タグは参照先を求め、注釈付きタグはオブジェクトを再作成する。
+ *    指す先がドロップで消えたタグは更新対象から除く。
+ * 3. 実装理由: タグの付け替え規則（docs/domain.md 2.4）を保ち、ブランチと同じ一括更新に渡すため。
  * @param input 最終化の入力
  * @param tags 対象タグ
  * @param newShaOf 元コミット → 新しいコミット
  * @param records 確定記録
- * @returns 付け替えたタグの件数
+ * @returns タグ参照名と更新先オブジェクト ID の組
  */
-async function retagAll(
+async function prepareTags(
   input: FinalizeInput,
   tags: readonly TagSnapshot[],
   newShaOf: (sha: Sha) => Sha | null,
   records: readonly CommitMapRecord[],
-): Promise<number> {
-  const repo = new OutputRepo(input.git, input.layout.outputRepo);
+): Promise<Array<[string, Sha]>> {
   const compiled = compileReplaceRules(input.recipe.replaceRules).compiled;
   const context: TagContext = {
     logger: input.logger,
@@ -161,20 +162,19 @@ async function retagAll(
     personRules: rulesForTarget(compiled, 'authorCommitter'),
     lookupHash: input.recipe.rewriteCommitHashesInMessages ? createHashLookup(records) : null,
   };
-  let count = 0;
+  const updates: Array<[string, Sha]> = [];
   try {
     for (const tag of tags) {
       const commit = newShaOf(tag.targetSha);
       if (commit === null) continue;
       const target = tag.tagObjectSha === null ? commit : await recreateTag(context, tag.tagObjectSha, commit);
-      await repo.updateRef(`${TAGS}${tag.name}`, target);
-      count++;
+      updates.push([`${TAGS}${tag.name}`, target]);
     }
   } finally {
     await context.writer.close();
     await context.reader.close();
   }
-  return count;
+  return updates;
 }
 
 /**

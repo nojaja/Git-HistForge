@@ -17,7 +17,7 @@ export type SessionListener = (session: SessionFile) => void;
 
 /**
  * 1. 処理名: セッション保存器
- * 2. 処理概要: メモリ上の session.json を保持し、変更・状態遷移のたびにアトミック書き込みする。
+ * 2. 処理概要: セッションをメモリに保持し、永続化が必要な変更と状態遷移をアトミックに書き込む。
  *    状態遷移は遷移規則で検査し、実行ログへ state イベントを記録する。書き込みは呼び出し順に直列化する。
  * 3. 実装理由: 状態遷移規則（docs/domain.md 第4節）の検査と永続化を1か所にまとめ、不正な遷移や書き込みの競合を防ぐため。
  */
@@ -43,8 +43,8 @@ export class SessionStore {
 
   /**
    * 1. 処理名: 現在のセッション
-   * 2. 処理概要: 最後に保存したセッションを返す。
-   * 3. 実装理由: 各サービスが最新の状態・レシピを参照するため（変更は update / transition 経由に限る）。
+   * 2. 処理概要: メモリ上の最新のセッションを返す。
+   * 3. 実装理由: 各サービスが最新の状態・レシピ・進捗を参照するため。
    * @returns 現在のセッション
    */
   get current(): SessionFile {
@@ -82,6 +82,26 @@ export class SessionStore {
   }
 
   /**
+   * 1. 処理名: 確定済みのリプレイ進捗の反映
+   * 2. 処理概要: commit-map.jsonl への追記が完了した時点の件数をメモリに反映して通知する。
+   * 3. 実装理由: 確定件数はログから復元できるため、コミットごとの session.json の保存を省ける。
+   * @param confirmedCount 確定ログのレコード数
+   * @returns 通知完了
+   */
+  recordReplayProgress(confirmedCount: number): Promise<void> {
+    return this.enqueue(() => {
+      const { replay } = this.session;
+      if (replay === null) throw new Error('リプレイの進行情報がありません');
+      this.session = {
+        ...this.session,
+        replay: { ...replay, confirmedCount, current: null },
+        updatedAt: this.now().toISOString(),
+      };
+      this.notify();
+    });
+  }
+
+  /**
    * 1. 処理名: 状態遷移
    * 2. 処理概要: 遷移規則を検査してから状態と変更を反映して書き込み、実行ログへ state イベントを記録する。
    * 3. 実装理由: すべての状態変化を規則どおりに行い、ログから経緯を追えるようにするため。
@@ -106,9 +126,9 @@ export class SessionStore {
 
   /**
    * 1. 処理名: 変更の購読
-   * 2. 処理概要: セッションを書き込むたびに呼ばれるリスナーを登録する。
+   * 2. 処理概要: セッションの保存または進捗の更新時に呼ばれるリスナーを登録する。
    * 3. 実装理由: 操作の入口（GUI・MCP）にかかわらず、状態の変化を画面へ通知するため。
-   * @param listener 書き込み後のセッションを受け取るリスナー
+   * @param listener 最新のセッションを受け取るリスナー
    * @returns 購読を解除する関数
    */
   subscribe(listener: SessionListener): () => void {
@@ -138,7 +158,7 @@ export class SessionStore {
    * @param task 実行する処理
    * @returns 処理結果
    */
-  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+  private enqueue<T>(task: () => T | Promise<T>): Promise<T> {
     const run = this.queue.then(task);
     this.queue = run.catch(() => undefined);
     return run;

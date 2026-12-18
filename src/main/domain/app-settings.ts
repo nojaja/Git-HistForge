@@ -94,6 +94,7 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
   const record = asRecord(value);
   const visible = asRecord(record['visibleColumns']);
   const mode = record['compareMode'];
+  const lastParent = record['lastParentDir'];
   return {
     visibleColumns: {
       date: asBoolean(visible['date'], true),
@@ -103,6 +104,7 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
     columnWidths: normalizeWidths(record['columnWidths']),
     compareMode: (mode === 'independent' ? 'independent' : 'aligned') satisfies CompareMode,
     showTags: asBoolean(record['showTags'], true),
+    lastParentDir: typeof lastParent === 'string' && lastParent.trim() !== '' ? lastParent : null,
   };
 }
 

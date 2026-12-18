@@ -120,11 +120,16 @@ export class ObjectWriter implements ObjectSink {
   async flush(): Promise<void> {
     if (this.pending.size === 0) return;
     await mkdir(this.tempDir, { recursive: true });
-    for (const [sha, object] of [...this.pending]) {
-      const actual = await this.write(object.type, object.content);
-      if (actual !== sha) throw new Error(`書き込んだ ${object.type} の ID が一致しません: ${sha} / ${actual}`);
-      this.pending.delete(sha);
-      this.written.add(sha);
+    const path = join(this.tempDir, `object-${this.tempCount++}`);
+    try {
+      for (const [sha, object] of [...this.pending]) {
+        const actual = await this.write(object.type, object.content, path);
+        if (actual !== sha) throw new Error(`書き込んだ ${object.type} の ID が一致しません: ${sha} / ${actual}`);
+        this.pending.delete(sha);
+        this.written.add(sha);
+      }
+    } finally {
+      await rm(path, { force: true });
     }
   }
 
@@ -138,9 +143,14 @@ export class ObjectWriter implements ObjectSink {
    */
   async writeNow(type: GitObjectKind, content: Buffer): Promise<Sha> {
     await mkdir(this.tempDir, { recursive: true });
-    const sha = await this.write(type, content);
-    this.written.add(sha);
-    return sha;
+    const path = join(this.tempDir, `object-${this.tempCount++}`);
+    try {
+      const sha = await this.write(type, content, path);
+      this.written.add(sha);
+      return sha;
+    } finally {
+      await rm(path, { force: true });
+    }
   }
 
   /**
@@ -156,21 +166,17 @@ export class ObjectWriter implements ObjectSink {
 
   /**
    * 1. 処理名: 種別ごとの書き込み
-   * 2. 処理概要: blob・tree・commit を一時ファイル経由で書き込み、使用後にファイルを削除する。tag は単発で書き込む。
-   * 3. 実装理由: 多数のオブジェクトを順に書き込みながら、少数のタグには従来の形式検査付き書き込みを使うため。
+   * 2. 処理概要: 一時ファイルを上書きし、常駐 Git が読み取りを終えて ID を返すまで待つ。tag は単発で書き込む。
+   * 3. 実装理由: 同じ flush 内でオブジェクトごとの一時ファイルの作成・削除を減らすため。
    * @param type オブジェクト種別
    * @param content オブジェクト内容
+   * @param path 書き込み元として使う一時パス
    * @returns 書き込んだ ID
    */
-  private async write(type: GitObjectKind, content: Buffer): Promise<Sha> {
+  private async write(type: GitObjectKind, content: Buffer, path: string): Promise<Sha> {
     if (type === 'tag') return this.writeChecked(type, content);
-    const path = join(this.tempDir, `object-${this.tempCount++}`);
     await writeFile(path, content);
-    try {
-      return await this.hashPath(type, path, content);
-    } finally {
-      await rm(path, { force: true });
-    }
+    return this.hashPath(type, path, content);
   }
 
   /**

@@ -9,6 +9,7 @@ import DeleteRulesTab from '../components/plan/DeleteRulesTab.vue';
 import PreviewTab from '../components/plan/PreviewTab.vue';
 import ReplaceRulesTab from '../components/plan/ReplaceRulesTab.vue';
 import VerificationTab from '../components/plan/VerificationTab.vue';
+import SplitHandle from '../components/SplitHandle.vue';
 import { usePlanStore } from '../stores/plan';
 import { usePreferencesStore } from '../stores/preferences';
 import { useReplayStore } from '../stores/replay';
@@ -35,9 +36,85 @@ const historyKey = ref(0);
 const detail = ref<CommitDetail | null>(null);
 const detailError = ref<string | null>(null);
 const commitEdit = ref<InstanceType<typeof CommitEditTab> | null>(null);
+const panesRef = ref<HTMLElement | null>(null);
+const leftRatio = ref(0.6);
+const branchDropdownOpen = ref(false);
+const branchQuery = ref('');
 
 const branches = computed(() => Object.keys(session.view?.session.source.refsSnapshot.heads ?? {}).sort());
+const filteredBranches = computed(() => {
+  const q = branchQuery.value.trim().toLowerCase();
+  return q === '' ? branches.value : branches.value.filter((name) => name.toLowerCase().includes(q));
+});
 const generalIssues = computed(() => issues.value.filter((issue) => issue.target === undefined));
+
+/**
+ * 1. 処理名: 左右ペイン幅の調整
+ * 2. 処理概要: SplitHandle の移動量に応じて左ペインの幅割合を 30%〜75% の範囲で調整する。
+ * 3. 実装理由: グラフとルール設定の作業領域を利用者が調整できるようにするため（docs/specs/gui-views.md 2.2）。
+ * @param delta 移動量（px）
+ */
+function resizePlanPanes(delta: number): void {
+  const width = panesRef.value?.clientWidth ?? 0;
+  if (width <= 0) return;
+  leftRatio.value = Math.min(0.75, Math.max(0.3, leftRatio.value + delta / width));
+}
+
+/**
+ * 1. 処理名: 全ブランチの選択切り替え
+ * 2. 処理概要: 絞り込み中のブランチをすべて対象に加える、またはすべて外す。
+ * 3. 実装理由: ブランチ数が多いリポジトリで一括選択できるようにするため。
+ * @param selectAll true なら全選択、false なら全解除
+ */
+function setAllBranches(selectAll: boolean): void {
+  plan.edit((recipe) => {
+    const targets = new Set(filteredBranches.value);
+    const kept = recipe.selectedBranches.filter((name) => !targets.has(name));
+    recipe.selectedBranches = selectAll ? [...kept, ...filteredBranches.value] : kept;
+  });
+}
+
+/**
+ * 1. 処理名: タブごとの件数取得
+ * 2. 処理概要: 各タブに登録されているルール・タスク・編集の件数を返す。
+ * 3. 実装理由: タブ見出しに件数バッジを表示するため。
+ * @param key タブ種別
+ * @returns 件数（表示不要なタブは null）
+ */
+function tabCount(key: Tab): number | null {
+  const current = draft.value;
+  if (!current) return null;
+  if (key === 'replace') return current.replaceRules.length;
+  if (key === 'delete') return current.deleteRules.length;
+  if (key === 'verification') return plan.verification?.tasks.length ?? null;
+  if (key === 'commit') return Object.keys(current.commitEdits).length;
+  return null;
+}
+
+/**
+ * 1. 処理名: タブごとのエラー件数取得
+ * 2. 処理概要: 各タブに関連するバリデーションエラー件数を返す。
+ * 3. 実装理由: エラーがあるタブをバッジで即座に特定できるようにするため（docs/specs/gui-views.md 第3節）。
+ * @param key タブ種別
+ * @returns エラー件数
+ */
+function tabErrorCount(key: Tab): number {
+  const current = draft.value;
+  if (!current) return 0;
+  if (key === 'replace') {
+    const ids = new Set(current.replaceRules.map((r) => r.id));
+    return issues.value.filter((i) => i.target !== undefined && ids.has(i.target)).length;
+  }
+  if (key === 'delete') {
+    const ids = new Set(current.deleteRules.map((r) => r.id));
+    return issues.value.filter((i) => i.target !== undefined && ids.has(i.target)).length;
+  }
+  if (key === 'verification') return plan.verificationIssues.length;
+  if (key === 'commit') {
+    return issues.value.filter((i) => i.target !== undefined && i.target in current.commitEdits).length;
+  }
+  return 0;
+}
 const squashTarget = computed(() => {
   const sha = detail.value?.sha;
   return sha ? (draft.value?.squashes.find((squash) => squash.commit === sha) ?? null) : null;
@@ -210,17 +287,63 @@ function reloadLatest(): void {
         下書きを維持
       </button>
     </div>
-    <div class="panes">
-      <section class="left">
-        <div class="branches">
-          <label
-            v-for="branch in branches"
-            :key="branch"
-          ><input
-            type="checkbox"
-            :checked="draft.selectedBranches.includes(branch)"
-            @change="toggleBranch(branch, ($event.target as HTMLInputElement).checked)"
-          >{{ branch }}</label>
+    <div
+      ref="panesRef"
+      class="panes"
+    >
+      <section
+        class="left"
+        :style="{ flex: `0 0 ${(leftRatio * 100).toFixed(1)}%` }"
+      >
+        <div class="toolbar">
+          <div class="branch-dropdown">
+            <button
+              type="button"
+              class="btn-secondary"
+              data-testid="branch-dropdown-trigger"
+              @click="branchDropdownOpen = !branchDropdownOpen"
+            >
+              ブランチ ({{ draft.selectedBranches.length }} / {{ branches.length }}) ▾
+            </button>
+            <div
+              v-show="branchDropdownOpen"
+              class="branch-menu branches"
+            >
+              <div class="branch-menu-head">
+                <input
+                  v-model="branchQuery"
+                  type="search"
+                  placeholder="ブランチを検索…"
+                  data-testid="branch-search"
+                >
+                <button
+                  type="button"
+                  class="btn-ghost"
+                  @click="setAllBranches(true)"
+                >
+                  全選択
+                </button>
+                <button
+                  type="button"
+                  class="btn-ghost"
+                  @click="setAllBranches(false)"
+                >
+                  解除
+                </button>
+              </div>
+              <div class="branch-options">
+                <label
+                  v-for="branch in filteredBranches"
+                  :key="branch"
+                  data-testid="branch-option"
+                ><input
+                  type="checkbox"
+                  :checked="draft.selectedBranches.includes(branch)"
+                  @change="toggleBranch(branch, ($event.target as HTMLInputElement).checked)"
+                >{{ branch }}</label>
+              </div>
+            </div>
+          </div>
           <label class="toggle"><input
             type="checkbox"
             :checked="showTags"
@@ -273,6 +396,12 @@ function reloadLatest(): void {
           {{ detailError }}
         </p>
       </section>
+      <SplitHandle
+        orientation="vertical"
+        label="履歴グラフとルール設定の幅を調整"
+        data-testid="plan-split-handle"
+        @resize="resizePlanPanes"
+      />
       <section class="right">
         <nav class="tabs">
           <button
@@ -282,7 +411,16 @@ function reloadLatest(): void {
             :class="{ active: tab === item.key }"
             @click="tab = item.key"
           >
-            {{ item.label }}
+            <span>{{ item.label }}</span>
+            <span
+              v-if="tabCount(item.key) !== null"
+              class="tab-count"
+            >{{ tabCount(item.key) }}</span>
+            <span
+              v-if="tabErrorCount(item.key) > 0"
+              class="tab-error"
+              :data-testid="`tab-error-badge-${item.key}`"
+            >{{ tabErrorCount(item.key) }}</span>
           </button>
         </nav>
         <div class="tab-body">
@@ -321,6 +459,7 @@ function reloadLatest(): void {
       <span class="spacer" />
       <button
         type="button"
+        class="btn-secondary"
         :disabled="dryRunning"
         data-testid="dry-run"
         @click="plan.runDryRun()"
@@ -329,6 +468,7 @@ function reloadLatest(): void {
       </button>
       <button
         type="button"
+        class="btn-secondary"
         :disabled="!dirty || issues.length > 0 || plan.saving"
         data-testid="save-recipe"
         @click="plan.save()"
@@ -337,6 +477,7 @@ function reloadLatest(): void {
       </button>
       <button
         type="button"
+        class="btn-primary"
         :disabled="!canStart || replay.running !== null"
         data-testid="start-replay"
         @click="startReplay"
@@ -363,12 +504,11 @@ function reloadLatest(): void {
   align-items: center;
 }
 .panes {
-  display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  gap: 12px;
+  display: flex;
   flex: 1;
   min-height: 0;
   padding: 8px;
+  gap: 4px;
 }
 .left,
 .right {
@@ -377,11 +517,57 @@ function reloadLatest(): void {
   min-height: 0;
   min-width: 0;
 }
-.branches {
+.right {
+  flex: 1;
+}
+.toolbar {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
+  align-items: center;
   font-size: 13px;
+  padding-bottom: 6px;
+}
+.branch-dropdown {
+  position: relative;
+}
+.branch-menu {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 20;
+  margin-top: 4px;
+  width: 280px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  box-shadow: 0 8px 24px rgb(15 23 42 / 12%);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.branch-menu-head {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.branch-menu-head input {
+  flex: 1;
+  min-width: 0;
+}
+.branch-options {
+  max-height: 200px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.branch-options label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
 }
 .toggle {
   margin-left: auto;
@@ -394,17 +580,37 @@ function reloadLatest(): void {
 .tabs {
   display: flex;
   gap: 2px;
-  border-bottom: 1px solid #d0d7de;
+  border-bottom: 1px solid var(--border-default);
 }
 .tabs button {
   border: none;
+  border-radius: 0;
   background: none;
   padding: 6px 10px;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 .tabs .active {
-  border-bottom: 2px solid #0969da;
+  border-bottom: 2px solid var(--accent-primary);
   font-weight: bold;
+  color: var(--accent-primary);
+}
+.tab-count {
+  font-size: 11px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+.tab-error {
+  font-size: 11px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--danger-bg);
+  color: var(--danger-fg);
+  font-weight: 700;
 }
 .tab-body {
   flex: 1;
