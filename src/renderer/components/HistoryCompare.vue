@@ -68,6 +68,13 @@ const emit = defineEmits<{
 }>();
 
 const view = useHistoryView();
+const preparingGraph = computed(() => {
+  const info = view.info.value;
+  if (!info) return view.opening.value;
+  if (view.error.value) return false;
+  const sides: HistorySide[] = props.compare ? ['left', 'right'] : [props.singleSide];
+  return sides.some((side) => info[side].rowCount > 0 && !view.hasRows(side));
+});
 const preferences = usePreferencesStore();
 const { ui } = storeToRefs(preferences);
 const mode = computed<CompareMode>(() => ui.value?.compareMode ?? 'aligned');
@@ -381,6 +388,15 @@ defineExpose({ reload, closeSelection });
       >{{ view.error.value }}</span>
     </div>
     <div
+      v-if="preparingGraph"
+      class="graph-progress"
+      role="status"
+      data-testid="graph-progress"
+    >
+      <span>履歴グラフの描画を準備中…</span>
+      <progress aria-label="履歴グラフの描画準備" />
+    </div>
+    <div
       v-if="view.info.value"
       ref="panes"
       class="compare-panes"
@@ -501,6 +517,17 @@ defineExpose({ reload, closeSelection });
 </template>
 
 <style scoped>
+.graph-progress {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.graph-progress progress {
+  width: min(100%, 160px);
+}
 .history-compare {
   display: flex;
   flex-direction: column;

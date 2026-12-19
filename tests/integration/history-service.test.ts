@@ -131,28 +131,39 @@ describe('HistoryService（docs/specs/gui-views.md 2.5）', () => {
         { ...replaceRule('skip', 'none', 'fileContent'), enabled: false },
         replaceRule('v3', 'masked', 'fileContent'),
         replaceRule('app.txt', 'clean.txt', 'filePath'),
+        replaceRule('masked', 'redacted', 'fileContent'),
       ],
     };
     const info = await history.open({ source: 'plan', mode: 'aligned', recipe });
     const rows = await allRows(info, 'right');
     const row = rows.find((item) => item.origSha === c[3]);
     expect(row?.badges).toContain('replacement');
-    expect(row?.replacementRuleNumbers).toEqual([2, 3]);
+    expect(row?.replacementRuleNumbers).toEqual([2, 3, 4]);
     expect(rows.find((item) => item.origSha === c[2])?.badges).not.toContain('replacement');
     const detail = await history.commitDetail(info.viewId, 'right', row?.index ?? -1);
     const replacement = detail?.files.find((entry) => entry.path === 'clean.txt')?.replacement;
     expect(replacement).toMatchObject({
-      oldPath: 'app.txt', path: 'clean.txt', pathRuleNumbers: [3], contentRuleNumbers: [2],
+      oldPath: 'app.txt', path: 'clean.txt', pathRuleNumbers: [3], contentRuleNumbers: [2, 4],
     });
     expect(detail?.files.find((entry) => entry.path === 'bin.dat')?.replacement).toBeUndefined();
-    const content = await history.fileContent({
+    const request = {
       viewId: info.viewId,
       before: { side: 'left', blob: replacement?.oldBlob ?? null, path: 'app.txt' },
       after: { side: 'right', blob: replacement?.newBlob ?? null, path: 'clean.txt' },
-    });
+    } as const;
+    const content = await history.fileContent(request);
     expect(content).toEqual({
-      kind: 'text', before: { text: 'v3\n', encoding: 'utf8' }, after: { text: 'masked\n', encoding: 'utf8' },
+      kind: 'text', before: { text: 'v3\n', encoding: 'utf8' }, after: { text: 'redacted\n', encoding: 'utf8' },
     });
+    await expect(history.fileContent({ ...request, rule: { target: 'fileContent', number: 4 } })).resolves.toMatchObject({
+      before: { text: 'masked\n' }, after: { text: 'redacted\n' },
+    });
+    await expect(history.fileContent({ ...request, rule: { target: 'filePath', number: 3 } })).resolves.toMatchObject({
+      paths: { before: 'app.txt', after: 'clean.txt' },
+    });
+    expect(detail?.sourceFiles?.map((file) => file.path)).toEqual(['app.txt', 'bin.dat']);
+    const paths = (await history.treeFiles(info.viewId, 'right', row?.index ?? -1)).map((file) => file.path);
+    expect(paths.sort()).toEqual(['bin.dat', 'clean.txt']);
   });
 
   it('置換で空になったコミットも予測の行揃えで見つけられる', async () => {

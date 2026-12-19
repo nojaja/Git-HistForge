@@ -16,6 +16,7 @@ describe('履歴内パスの検索', () => {
     ['部分一致は大文字小文字を区別しない', 'secret', ['config/Secret.key']],
     ['glob の * は / をまたがない', 'src/*.ts', [APP]],
     ['glob の ** は階層をまたぐ', '**/*.ts', [APP, UTIL]],
+    ['glob の文字クラスと拡張子の選択肢を組み合わせる', '**/[au]*.{ts,key}', [APP, UTIL]],
     ['glob はドットファイルも対象', '*', ['README.md', '.env']],
   ])('%s', (_name, query, expected) => {
     expect(PATHS.filter(createPathQueryMatcher(query))).toEqual(expected);

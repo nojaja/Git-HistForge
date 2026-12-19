@@ -154,11 +154,12 @@ export const useSessionStore = defineStore('session', () => {
    * 2. 処理概要: 指定したワークスペースを開く。
    * 3. 実装理由: 最近の一覧・フォルダ選択から再開するため。
    * @param path ワークスペースのパス
+   * @param rebuild 完了済みワークスペースを計画から作り直す場合は true
    * @returns 成功なら true
    */
-  async function open(path: string): Promise<boolean> {
+  async function open(path: string, rebuild = false): Promise<boolean> {
     const ok = await guard(async () => {
-      view.value = await call('workspace:open', path);
+      view.value = await call(rebuild ? 'workspace:rebuild' : 'workspace:open', path);
     });
     await refreshRecent();
     return ok;

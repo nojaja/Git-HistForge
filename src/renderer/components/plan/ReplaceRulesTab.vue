@@ -5,6 +5,7 @@ import { computed } from 'vue';
 import { newReplaceRule } from '../../replace-condition';
 import { usePlanStore } from '../../stores/plan';
 import ReplaceConditionFields from './ReplaceConditionFields.vue';
+import RuleClipboard from './RuleClipboard.vue';
 
 const plan = usePlanStore();
 const rules = computed(() => plan.draft?.replaceRules ?? []);
@@ -79,6 +80,7 @@ const issuesFor = (id: string) => plan.issues.filter((issue) => issue.target ===
 
 <template>
   <div class="rules">
+    <RuleClipboard field="replaceRules" />
     <div
       v-for="(rule, index) in rules"
       :key="rule.id"

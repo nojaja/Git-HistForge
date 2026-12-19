@@ -77,8 +77,9 @@ describe('UI/UX 改善仕様（docs/specs/gui-views.md）', () => {
       openedAt: '2026-01-01T00:00:00.000Z',
       progress: { confirmed: 10, total: 10 },
     };
-    const api = setupApi({ 'workspace:listRecent': () => [recentCompleted] });
-    vi.stubGlobal('confirm', vi.fn(() => true));
+    const api = setupApi({ 'workspace:listRecent': () => [recentCompleted], 'workspace:rebuild': () => sessionView() });
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal('confirm', confirm);
 
     const prefs = usePreferencesStore();
     prefs.ui = { ...normalizeUiPreferences(undefined), lastParentDir: 'C:\\workspaces' };
@@ -107,6 +108,14 @@ describe('UI/UX 改善仕様（docs/specs/gui-views.md）', () => {
     await discardBtn.trigger('click');
     await flush();
     expect(api.calls.some((c) => c.channel === 'workspace:discard')).toBe(true);
+    const rebuild = wrapper.get('[data-testid="rebuild-workspace"]');
+    confirm.mockReturnValueOnce(false);
+    await rebuild.trigger('click');
+    expect(api.calls.some((c) => c.channel === 'workspace:rebuild')).toBe(false);
+    await rebuild.trigger('click');
+    await flush();
+    expect(api.calls).toContainEqual({ channel: 'workspace:rebuild', args: [recentCompleted.path] });
+    expect(session.screen).toBe('plan');
   });
 
   it('PlanView: 左右リサイズハンドル・検索付きブランチDropdown・タブエラーバッジを表示する', async () => {

@@ -1,13 +1,32 @@
 <script setup lang="ts">
 import type { HistoryRow } from '@shared/types';
 import { storeToRefs } from 'pinia';
-import { computed, onMounted } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import HistoryCompare from '../components/HistoryCompare.vue';
 import InterventionPanel from '../components/InterventionPanel.vue';
 import LogViewer from '../components/LogViewer.vue';
+import SplitHandle from '../components/SplitHandle.vue';
 import { STATE_LABELS, shortSha } from '../format';
 import { useReplayStore } from '../stores/replay';
 import { useSessionStore } from '../stores/session';
+
+const DEFAULT_TIMELINE_RATIO = 0.6;
+const MIN_TIMELINE_RATIO = 0.3;
+const MAX_TIMELINE_RATIO = 0.8;
+const panes = ref<HTMLElement | null>(null);
+const timelineRatio = ref(DEFAULT_TIMELINE_RATIO);
+let widthOrigin = DEFAULT_TIMELINE_RATIO;
+
+/**
+ * 履歴とターミナル・手動介入の境界を左右に移動する。
+ * @param delta 移動量（px）
+ * @param origin 移動開始位置の比率
+ */
+function resizeTimeline(delta: number, origin = timelineRatio.value): void {
+  const width = panes.value?.clientWidth ?? 0;
+  if (width <= 0) return;
+  timelineRatio.value = Math.min(MAX_TIMELINE_RATIO, Math.max(MIN_TIMELINE_RATIO, origin + delta / width));
+}
 
 /** 一時停止の要求を受け付ける状態。 */
 const PAUSABLE = new Set(['REPLAYING', 'VERIFYING']);
@@ -66,7 +85,9 @@ function rowStatus(row: HistoryRow): string {
  * @returns 完了
  */
 async function finalize(): Promise<void> {
-  if (window.confirm('旧オブジェクトを除去します。この操作は取り消せません')) await replay.act('replay:finalize');
+  if (window.confirm('出力リポジトリから旧オブジェクトを除去します（.source-mirror/ と元リポジトリは保持されます）。この操作は取り消せません')) {
+    await replay.act('replay:finalize');
+  }
 }
 
 /**
@@ -160,7 +181,11 @@ async function resetToPlanning(): Promise<void> {
     >
       {{ error }}
     </p>
-    <div class="panes">
+    <div
+      ref="panes"
+      class="panes"
+      :style="{ gridTemplateColumns: `minmax(0, ${timelineRatio}fr) auto minmax(0, ${1 - timelineRatio}fr)` }"
+    >
       <HistoryCompare
         class="timeline"
         source="replay"
@@ -169,6 +194,17 @@ async function resetToPlanning(): Promise<void> {
         right-title="編集後"
         right-extra-header="状態"
         :right-extra="rowStatus"
+      />
+      <SplitHandle
+        orientation="vertical"
+        label="履歴とターミナル・手動介入の幅を調整"
+        :value="timelineRatio * 100"
+        :min="MIN_TIMELINE_RATIO * 100"
+        :max="MAX_TIMELINE_RATIO * 100"
+        @resize="resizeTimeline"
+        @drag-start="widthOrigin = timelineRatio"
+        @drag="(delta) => resizeTimeline(delta, widthOrigin)"
+        @reset="timelineRatio = DEFAULT_TIMELINE_RATIO"
       />
       <div class="side">
         <LogViewer
@@ -210,8 +246,6 @@ async function resetToPlanning(): Promise<void> {
 }
 .panes {
   display: grid;
-  grid-template-columns: 3fr 2fr;
-  gap: 8px;
   flex: 1;
   min-height: 0;
   padding: 8px;
@@ -221,6 +255,8 @@ async function resetToPlanning(): Promise<void> {
   grid-template-rows: 1fr auto;
   gap: 8px;
   min-height: 0;
+  min-width: 0;
+  overflow: auto;
 }
 .log {
   min-height: 160px;

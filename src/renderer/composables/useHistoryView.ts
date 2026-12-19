@@ -10,7 +10,9 @@ export const ROW_CHUNK = 100;
 export interface HistoryViewHandle {
   info: { value: HistoryViewInfo | null };
   error: { value: string | null };
+  opening: { value: boolean };
   open(request: OpenHistoryRequest): Promise<void>;
+  hasRows(side: HistorySide): boolean;
   rowAt(side: HistorySide, index: number): HistoryRow | undefined;
   ensure(side: HistorySide, start: number, count: number): Promise<void>;
 }
@@ -24,6 +26,7 @@ export interface HistoryViewHandle {
 export function useHistoryView(): HistoryViewHandle {
   const info = ref<HistoryViewInfo | null>(null);
   const error = ref<string | null>(null);
+  const opening = ref(false);
   const rows = reactive({ left: new Map<number, HistoryRow>(), right: new Map<number, HistoryRow>() });
   const pending = new Map<string, Promise<void>>();
   let openRequest = 0;
@@ -37,6 +40,8 @@ export function useHistoryView(): HistoryViewHandle {
    */
   async function open(request: OpenHistoryRequest): Promise<void> {
     const requestId = ++openRequest;
+    opening.value = true;
+    error.value = null;
     try {
       const next = await call('history:open', clone(request));
       if (requestId !== openRequest) return;
@@ -54,6 +59,8 @@ export function useHistoryView(): HistoryViewHandle {
       info.value = next;
     } catch (caught) {
       if (requestId === openRequest) error.value = errorMessage(caught);
+    } finally {
+      if (requestId === openRequest) opening.value = false;
     }
   }
 
@@ -117,5 +124,5 @@ export function useHistoryView(): HistoryViewHandle {
     }
   }
 
-  return { info, error, open, rowAt, ensure };
+  return { info, error, opening, open, hasRows: (side) => rows[side].size > 0, rowAt, ensure };
 }

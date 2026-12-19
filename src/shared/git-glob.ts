@@ -26,6 +26,15 @@ const PATTERN_ERROR_MESSAGES: Readonly<Record<PathPatternError, string>> = Objec
 const GLOB_OPTIONS: picomatch.PicomatchOptions = Object.freeze({ dot: true, windows: false });
 
 /**
+ * 履歴検索の入力に glob として扱う記号が含まれるか判定する。
+ * @param pattern 検索語またはパターン
+ * @returns glob として扱う場合は true
+ */
+export function hasGlobWildcard(pattern: string): boolean {
+  return /[*?[\]{}]/.test(pattern);
+}
+
+/**
  * 1. 処理名: パスパターン検証
  * 2. 処理概要: 完全パス・glob パターンが Git 内部パスの形式（相対・`/` 区切り・`.`/`..` なし）に沿うかを検証する。
  * 3. 実装理由: OS 依存のパス表記や意図しない範囲指定を入力時点で弾き、照合結果を予測可能にするため。

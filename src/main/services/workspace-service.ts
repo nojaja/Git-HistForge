@@ -1,6 +1,6 @@
 import { mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import type { CommitMapRecord, GitEnvironment, SessionFile, SourceInfo } from '@shared/types';
+import type { CommitMapRecord, GitEnvironment, RecentWorkspace, SessionFile, SourceInfo } from '@shared/types';
 import { SESSION_SCHEMA_VERSION } from '@shared/types';
 import { createDefaultRecipe, createDefaultVerificationConfig } from '../domain/session-defaults';
 import { parseSessionFile, SessionFormatError } from '../domain/session-file';
@@ -461,14 +461,38 @@ export class WorkspaceService {
    * @returns 記録完了
    */
   private touchRecent(root: string, session: SessionFile): Promise<void> {
-    return this.deps.recent.touch({
-      path: root,
+    return this.deps.recent.touch(
+      this.withRecentStatus({ path: root, openedAt: this.deps.now().toISOString() }, session),
+    );
+  }
+
+  /**
+   * 一覧を開いた時点の状態と進捗を、保存済みセッションから補う。
+   * @param entry 最近開いたワークスペース
+   * @returns 最新の状態を反映した項目。読み出せない場合は保存済みの項目
+   */
+  async refreshRecentStatus(entry: RecentWorkspace): Promise<RecentWorkspace> {
+    try {
+      return this.withRecentStatus(entry, await this.readSession(entry.path));
+    } catch {
+      return entry;
+    }
+  }
+
+  /**
+   * 最近開いた日時を保持し、セッションの状態と進捗を一覧用に整える。
+   * @param entry ワークスペースのパスと開いた日時
+   * @param session セッション
+   * @returns 一覧用の項目
+   */
+  private withRecentStatus(entry: Pick<RecentWorkspace, 'path' | 'openedAt'>, session: SessionFile): RecentWorkspace {
+    return {
+      ...entry,
       state: session.state,
       progress: session.replay
         ? { confirmed: session.replay.confirmedCount, total: session.replay.totalCommits }
         : null,
-      openedAt: this.deps.now().toISOString(),
-    });
+    };
   }
 
   /**

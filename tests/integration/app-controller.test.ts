@@ -154,7 +154,7 @@ describe('AppController', () => {
   });
 
   it('リプレイを最後まで進め、最終化後は検証設定を変更できない', async () => {
-    await create();
+    const view = await create();
     await controller.replay().start();
     expect(controller.currentView()?.session.state).toBe('READY_TO_FINALIZE');
     await vi.waitFor(() =>
@@ -170,6 +170,18 @@ describe('AppController', () => {
     ).rejects.toMatchObject({
       code: 'NOT_EDITABLE',
     });
+    await controller.closeWorkspace();
+    expect(await controller.listRecent()).toMatchObject([{ path: view.paths.root, state: 'COMPLETED' }]);
+    const rebuilt = await controller.openWorkspace(view.paths.root, true);
+    expect(rebuilt.session).toMatchObject({
+      sessionId: view.session.sessionId,
+      state: 'PLANNING',
+      recipe: view.session.recipe,
+      verification: view.session.verification,
+      replay: null,
+      result: null,
+    });
+    await expect(controller.openWorkspace(view.paths.root, true)).rejects.toMatchObject({ code: 'NOT_EDITABLE' });
   });
 
   it('閉じる・開き直すと同じセッションを表示し、閉じたことを通知する', async () => {

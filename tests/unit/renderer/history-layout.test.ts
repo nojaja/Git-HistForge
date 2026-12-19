@@ -81,6 +81,21 @@ describe('履歴表示のレイアウト', () => {
     expect(requestedViews(api)).toContain(2);
   });
 
+  it('履歴ビューを開いて最初の行が届くまで描画準備のプログレスを表示する', async () => {
+    let release!: (rows: HistoryRow[]) => void;
+    const historyRows = new Promise<HistoryRow[]>((resolve) => { release = resolve; });
+    installApi({ 'history:rows': () => historyRows });
+    const wrapper = mount(HistoryCompare, { props: { source: 'plan' } });
+    const progress = '[data-testid="graph-progress"]';
+    expect(wrapper.get(progress).text()).toContain('描画を準備中');
+    await flushPromises();
+    expect(wrapper.find(progress).exists()).toBe(true);
+    release([row]);
+    await flushPromises();
+    expect(wrapper.find(progress).exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it('比較表示では左右のグラフの間に仕切りを置き、片側表示では置かない', async () => {
     installApi();
     const wrapper = mount(HistoryCompare, { props: { source: 'plan', compare: true } });
@@ -128,7 +143,7 @@ describe('履歴表示のレイアウト', () => {
     const content = wrapper.get<HTMLElement>('.detail-content');
     const handle = content.get(SPLIT_HANDLE);
     expect(content.get('.metadata-pane').text()).toContain('Author');
-    expect(content.get('.files-pane').text()).toContain('変更ファイル');
+    expect(content.get('.files-pane').text()).toContain('編集元の変更のみ');
     expect(handle.element.previousElementSibling?.className).toBe('metadata-pane');
     expect(handle.element.nextElementSibling?.className).toBe('files-pane');
     expect(content.element.style.gridTemplateRows).toContain('0.55fr');
@@ -143,7 +158,7 @@ describe('履歴表示のレイアウト', () => {
   it('Plan の中央に選択側の詳細を表示し、ファイルを選ぶと右のタブで差分を開く', async () => {
     const replacement = {
       oldPath: RENAMED_FROM, path: 'after.txt', oldBlob: 'b'.repeat(40), newBlob: 'c'.repeat(40),
-      contentRuleNumbers: [2], pathRuleNumbers: [3],
+      contentRuleNumbers: [1, 2], pathRuleNumbers: [3],
     };
     const api = installApi({
       'history:rows': async ({ side, viewId }) => {
@@ -162,6 +177,9 @@ describe('履歴表示のレイアウト', () => {
         structuredClone(request);
         return { kind: 'text', before: { text: 'old', encoding: 'utf8' }, after: { text: 'new', encoding: 'utf8' } };
       },
+      'history:treeFiles': () => [{
+        status: '', path: 'src/unchanged.txt', oldPath: null, oldBlob: SHA, newBlob: SHA, added: null, deleted: null,
+      }],
       'plan:searchPaths': ({ query }) => ({ paths: [query], total: 1, truncated: false }),
     });
     const session = sessionView();
@@ -198,19 +216,34 @@ describe('履歴表示のレイアウト', () => {
     expect(pane.text()).toContain('plain.txt');
     await pane.get('[data-testid="only-rewrite-files"]').setValue(true);
     expect(pane.text()).not.toContain('plain.txt');
-    expect(pane.findAll('button.replacement-badge').map((button) => button.text())).toEqual(['本文置換 #2', 'パス置換 #3']);
+    expect(pane.findAll('button.replacement-badge').map((button) => button.text())).toEqual(['本文置換 #1', '本文置換 #2', 'パス置換 #3']);
+    await pane.get('button.replacement-badge').trigger('click');
+    expect(pane.get('[role="treeitem"][aria-selected="true"]').text()).toContain('本文置換 #1');
     await pane.get('.file-link').trigger('click');
     await flushPromises();
     expect(wrapper.get('[data-testid="plan-tab-file"]').classes()).toContain('active');
     await vi.waitFor(() => expect(wrapper.get(`.right ${MONACO}`).text()).toContain('new'));
-    await pane.get('button.replacement-badge').trigger('click');
+    expect(wrapper.get('[data-testid="file-diff-kind"]').text()).toContain('差分');
+    const badges = wrapper.findAll('.right button.replacement-badge');
+    await badges[1]?.trigger('click');
     await flushPromises();
     expect(pane.find(MONACO).exists()).toBe(false);
     expect(api.calls.filter((call) => call.channel === 'history:fileContent').at(-1)?.args).toEqual([{
       viewId: 1,
       before: { side: 'left', path: replacement.oldPath, blob: replacement.oldBlob },
       after: { side: 'right', path: replacement.path, blob: replacement.newBlob },
+      rule: { target: 'fileContent', number: 2 },
     }]);
+    expect(wrapper.get('[data-testid="file-diff-kind"]').text()).toBe('本文置換 #2 の差分');
+    await pane.get('[data-testid="all-files"]').setValue(true);
+    await flushPromises();
+    const folder = pane.get('[role="treeitem"][aria-expanded]');
+    expect(folder.attributes('aria-expanded')).toBe('true');
+    expect(pane.get('.file-link').text()).toBe('unchanged.txt');
+    for (const label of ['全折りたたみ', '全展開']) {
+      await pane.findAll('.tree-actions button').find((button) => button.text() === label)?.trigger('click');
+      expect(folder.attributes('aria-expanded')).toBe(String(label === '全展開'));
+    }
     await wrapper.get('[data-testid="file-delete-search"]').trigger('click');
     await flushPromises();
     expect(wrapper.get('[data-testid="plan-tab-delete"]').classes()).toContain('active');

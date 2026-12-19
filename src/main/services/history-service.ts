@@ -28,7 +28,7 @@ import { REPLACEMENT_BADGE_LABEL } from '@shared/types';
 import { createTwoFilesPatch } from 'diff';
 import { type ParsedCommit, parseCommit } from '../domain/commit-object';
 import { containsNulByte } from '../domain/content-class';
-import { EMPTY_TREE_SHA, type GitObjectReader } from '../domain/git-object';
+import { EMPTY_TREE_SHA, type GitObjectReader, hashGitObject } from '../domain/git-object';
 import {
   buildCompareModel,
   type CompareModel,
@@ -39,6 +39,7 @@ import {
   type EditedCell,
 } from '../domain/history-compare';
 import { diffPredictedTrees, markFileReplacements, removedFilesOf, replacementsOf } from '../domain/predicted-diff';
+import { applyReplaceRules, compileReplaceRules, rulesForTarget } from '../domain/replace';
 import {
   compareTreeLists,
   createCommitMatcher,
@@ -47,6 +48,7 @@ import {
   parseTreeList,
   withLineCounts,
 } from '../domain/tree-changes';
+import { walkTreeDiff } from '../domain/tree-diff';
 import { CatFileBatch } from '../infra/cat-file-batch';
 import type { GitCli } from '../infra/git-cli';
 import { readJsonl } from '../infra/jsonl-file';
@@ -117,6 +119,7 @@ interface HistoryView {
   planned: ReadonlyMap<Sha, PlannedCommit>;
   /** 元コミット → 確定記録（リプレイ・完了のみ）。 */
   records: Map<Sha, CommitMapRecord>;
+  recipe: RewriteRecipe;
 }
 
 /** 一覧表示用のコミット情報。 */
@@ -213,7 +216,7 @@ export class HistoryService {
       predictionError,
     };
     const planned = new Map(plan?.commits.map((commit) => [commit.origSha, commit]));
-    this.views.set(info.viewId, { info, pair, plan, planned, records });
+    this.views.set(info.viewId, { info, pair, plan, planned, records, recipe });
     if (this.views.size > MAX_VIEWS) {
       const stale = [...this.views.values()].find((entry) => entry.info.predictionError && entry.info !== info);
       const id = stale?.info.viewId ?? this.views.keys().next().value;
@@ -278,7 +281,10 @@ export class HistoryService {
     const summary = await this.summaryOf(view, side, row);
     if (!summary) return null;
     const parent = summary.parsed.parents[0] ?? EMPTY_TREE_SHA;
-    const files = await this.diffRows(view, side, parent, row.sha);
+    const [files, sourceFiles] = await Promise.all([
+      this.diffRows(view, side, parent, row.sha),
+      side === 'right' ? this.sourceChanges(view, row.origSha) : undefined,
+    ]);
     return {
       sha: row.sha,
       ...(this.isPredicted(view, side) ? { origSha: row.origSha } : {}),
@@ -288,8 +294,55 @@ export class HistoryService {
       message: summary.message,
       refs: row.refs,
       files,
+      ...(sourceFiles ? { sourceFiles } : {}),
       ...this.annotatePlannedFiles(view, side, row.origSha, files),
     };
+  }
+
+  /**
+   * 編集元の第1親との差分を取得し、適用されたルールを対応付ける。
+   * @param view 履歴ビュー
+   * @param sha 編集元コミット
+   * @returns 変更ファイル
+   */
+  private async sourceChanges(view: HistoryView, sha: Sha): Promise<FileChangeEntry[]> {
+    const repo = this.repoOf(view, 'left');
+    const { parsed } = await this.summary(repo, sha);
+    const files = await this.diffCommits(repo, parsed.parents[0] ?? EMPTY_TREE_SHA, sha);
+    this.annotatePlannedFiles(view, 'left', sha, files);
+    return files;
+  }
+
+  /**
+   * 選択した断面の全ファイルを、表示側のツリーから取得する。
+   * @param viewId ビュー ID
+   * @param side 左右
+   * @param index 選択行
+   * @returns 断面に存在するファイル
+   */
+  async treeFiles(viewId: number, side: HistorySide, index: number): Promise<FileChangeEntry[]> {
+    const view = this.view(viewId);
+    const row = view.pair[side].rows[index];
+    if (!row?.sha) return [];
+    const repo = this.repoOf(view, side);
+    const predicted = this.isPredicted(view, side);
+    const { parsed } = await this.viewSummary(view, side, row.sha);
+    const reader = predicted ? this.predictionReader(view) : this.reader(repo);
+    const files: FileChangeEntry[] = [];
+    await walkTreeDiff(reader, null, parsed.tree, (path, _before, after) => {
+      if (!after) return;
+      files.push({
+        path,
+        status: '',
+        oldPath: null,
+        oldBlob: after.sha,
+        newBlob: after.sha,
+        added: null,
+        deleted: null,
+      });
+    });
+    this.annotatePlannedFiles(view, side, row.origSha, files);
+    return files;
   }
 
   /**
@@ -368,6 +421,7 @@ export class HistoryService {
    */
   fileContent(request: FileDiffRequest): Promise<FileContent> {
     const view = this.view(request.viewId);
+    if (request.rule) return this.replacementContent(view, request, request.rule);
     return this.compareBlobs(
       this.blobSource(view, request.before),
       this.blobSource(view, request.after),
@@ -377,6 +431,48 @@ export class HistoryService {
         after: decodeFileText(after),
       }),
     );
+  }
+
+  /**
+   * 置換ルールを登録順に適用し、選んだルールだけの変化を表示する。
+   * @param view 履歴ビュー
+   * @param request 置換全体の開始・終了地点
+   * @param step 選択したルール
+   * @returns 選択ルールの直前・直後
+   */
+  private async replacementContent(
+    view: HistoryView,
+    request: FileDiffRequest,
+    step: NonNullable<FileDiffRequest['rule']>,
+  ): Promise<FileContent> {
+    const source = this.blobSource(view, request.before);
+    const first = await this.readBlob(source);
+    if (!first) throw notFound('置換元のファイルがありません。');
+    const definitions = view.recipe.replaceRules;
+    const ruleId = definitions[step.number - 1]?.id;
+    const { compiled } = compileReplaceRules(definitions);
+    const rules = rulesForTarget(compiled, step.target, request.after.path);
+    const index = rules.findIndex((rule) => rule.id === ruleId);
+    const rule = rules[index];
+    if (!rule) throw notFound('置換ルールが見つかりません。');
+    const forPath = step.target === 'filePath';
+    const start = forPath ? Buffer.from(request.before.path, 'utf8') : first;
+    const before = applyReplaceRules(start, rules.slice(0, index)).bytes;
+    const after = applyReplaceRules(before, [rule]).bytes;
+    if (forPath) {
+      const result = await this.fileContent({ viewId: request.viewId, before: request.before, after: request.before });
+      return { ...result, paths: { before: before.toString('utf8'), after: after.toString('utf8') } };
+    }
+    if (Math.max(before.length, after.length) > MAX_DIFF_BYTES) {
+      return {
+        kind: 'too_large',
+        oldSize: before.length,
+        newSize: after.length,
+        oldBlob: hashGitObject('blob', before),
+        newBlob: hashGitObject('blob', after),
+      };
+    }
+    return { kind: 'text', before: decodeFileText(before), after: decodeFileText(after) };
   }
 
   /**
@@ -796,7 +892,7 @@ export class HistoryService {
       }
     }
     return {
-      ...(side === 'right' && otherReplacements.length > 0 ? { otherReplacements } : {}),
+      ...(otherReplacements.length > 0 ? { otherReplacements } : {}),
       ...(removed.size > 0 ? { removedFiles: [...removed.values()] } : {}),
     };
   }

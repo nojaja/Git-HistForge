@@ -15,6 +15,7 @@ const { recent, importing, importLog, error } = storeToRefs(session);
 const sourceUri = ref('');
 const parentDir = ref('');
 const workspaceName = ref('');
+const rebuilding = ref(false);
 watch(sourceUri, (next, previous) => {
   if (workspaceName.value === '' || workspaceName.value === inferRepoName(previous)) {
     workspaceName.value = next.trim() ? inferRepoName(next) : '';
@@ -42,6 +43,7 @@ const canImport = computed(
   () =>
     environment.canStartImport &&
     !importing.value &&
+    !rebuilding.value &&
     sourceUri.value.trim() !== '' &&
     parentDir.value !== '' &&
     workspaceName.value.trim() !== '',
@@ -109,6 +111,22 @@ async function startImport(): Promise<void> {
     workspaceName: workspaceName.value.trim(),
     repoDirName: workspaceName.value.trim(),
   });
+}
+
+/**
+ * 1. 処理名: 完了済みワークスペースの作り直し
+ * 2. 処理概要: 出力が置き換わることを確認して計画画面を開く。
+ * 3. 実装理由: 保存済みの条件でリプレイをやり直すため。
+ * @param path 作り直すワークスペース
+ */
+async function rebuild(path: string): Promise<void> {
+  if (!window.confirm(`${path} の出力リポジトリとリプレイ結果を作り直します。保存済みのレシピと検証設定は引き継がれます。続行しますか？`)) return;
+  rebuilding.value = true;
+  try {
+    await session.open(path, true);
+  } finally {
+    rebuilding.value = false;
+  }
 }
 
 /**
@@ -231,6 +249,7 @@ function canDiscard(state: string): boolean {
         <button
           type="button"
           class="btn-secondary"
+          :disabled="importing || rebuilding"
           @click="openExisting"
         >
           フォルダを開く
@@ -248,7 +267,7 @@ function canDiscard(state: string): boolean {
               <button
                 type="button"
                 class="link"
-                :disabled="importing"
+                :disabled="importing || rebuilding"
                 @click="session.open(item.path)"
               >
                 {{ item.path }}
@@ -270,15 +289,26 @@ function canDiscard(state: string): boolean {
             <button
               type="button"
               class="btn-secondary"
-              :disabled="importing"
+              :disabled="importing || rebuilding"
               @click="session.open(item.path)"
             >
               開く
             </button>
             <button
+              v-if="item.state === 'COMPLETED'"
+              type="button"
+              class="btn-secondary"
+              :disabled="importing || rebuilding"
+              data-testid="rebuild-workspace"
+              @click="rebuild(item.path)"
+            >
+              作り直す
+            </button>
+            <button
               v-if="canDiscard(item.state)"
               type="button"
               class="btn-danger"
+              :disabled="importing || rebuilding"
               data-testid="discard-workspace"
               @click="discard(item.path, item.state)"
             >
@@ -399,6 +429,7 @@ label {
 .recent-actions {
   display: flex;
   gap: 6px;
+  flex-wrap: wrap;
   flex-shrink: 0;
 }
 .link {

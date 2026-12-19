@@ -1,4 +1,4 @@
-import { createGlobMatcher, pathPatternErrorMessage, validateGlobPattern } from '@shared/git-glob';
+import { createGlobMatcher, hasGlobWildcard, pathPatternErrorMessage, validateGlobPattern } from '@shared/git-glob';
 import type { PathSearchRequest, PathSearchResult } from '@shared/types';
 
 /**
@@ -21,9 +21,6 @@ export class PathQueryError extends Error {
   }
 }
 
-/** glob として扱う文字。 */
-const GLOB_CHARS = /[*?[\]{}]/;
-
 /**
  * 1. 処理名: パス検索の照合関数
  * 2. 処理概要: 検索語に glob の記号があれば削除ルールと同じ glob で、なければ大小区別なしの部分一致で照合する関数を返す。
@@ -35,7 +32,7 @@ const GLOB_CHARS = /[*?[\]{}]/;
 export function createPathQueryMatcher(query: string): (path: string) => boolean {
   const trimmed = query.trim();
   if (trimmed === '') return () => true;
-  if (!GLOB_CHARS.test(trimmed)) {
+  if (!hasGlobWildcard(trimmed)) {
     const lower = trimmed.toLowerCase();
     return (path) => path.toLowerCase().includes(lower);
   }

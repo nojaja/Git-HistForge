@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import type { DeleteRule, EmptyCommitPolicy } from '@shared/types';
-import { computed } from 'vue';
+import { computed, useId } from 'vue';
 import { usePlanStore } from '../../stores/plan';
 import PathSearchPanel from './PathSearchPanel.vue';
+import RuleClipboard from './RuleClipboard.vue';
 
 const plan = usePlanStore();
 const props = defineProps<{ searchPath?: string | undefined }>();
 const rules = computed(() => plan.draft?.deleteRules ?? []);
+const wildcardHelpId = useId();
 
 /**
  * 1. 処理名: 削除ルールの変更
@@ -24,19 +26,19 @@ function update(index: number, change: (rule: DeleteRule) => void): void {
 
 /**
  * 1. 処理名: 削除ルールの追加
- * 2. 処理概要: 削除ルールを末尾に加える（既定は空の glob。検索結果からはパスまたは glob を指定して加える）。
+ * 2. 処理概要: 削除ルールを重複を除いてまとめて末尾に加える。手入力用の空欄も作成できる。
  * 3. 実装理由: 不要ファイルを履歴から削除するルールを登録するため。
  * @param kind ルールの種類
- * @param pattern パターン
+ * @param patterns パターンの一覧
  */
-function add(kind: DeleteRule['kind'] = 'glob', pattern = ''): void {
+function add(kind: DeleteRule['kind'] = 'glob', patterns: readonly string[] = ['']): void {
+  const existing = new Set(rules.value.filter((rule) => rule.kind === kind).map((rule) => rule.pattern));
+  const additions = [...new Set(patterns)].filter((pattern) => pattern === '' || !existing.has(pattern));
+  if (!additions.length) return;
   plan.edit((recipe) => {
-    recipe.deleteRules.push({
-      id: `delete-${crypto.randomUUID().slice(0, 8)}`,
-      enabled: true,
-      kind,
-      pattern,
-    });
+    for (const pattern of additions) {
+      recipe.deleteRules.push({ id: `delete-${crypto.randomUUID()}`, enabled: true, kind, pattern });
+    }
   });
 }
 
@@ -70,6 +72,7 @@ const issuesFor = (id: string) => plan.issues.filter((issue) => issue.target ===
 
 <template>
   <div class="rules">
+    <RuleClipboard field="deleteRules" />
     <div
       v-for="(rule, index) in rules"
       :key="rule.id"
@@ -84,19 +87,22 @@ const issuesFor = (id: string) => plan.issues.filter((issue) => issue.target ===
       >
       <select
         :value="rule.kind"
+        aria-label="削除対象の指定方法"
         @change="update(index, (r) => (r.kind = text($event) === 'path' ? 'path' : 'glob'))"
       >
         <option value="glob">
-          glob
+          ワイルドカード（glob）
         </option>
         <option value="path">
-          パス
+          完全一致パス
         </option>
       </select>
       <input
         type="text"
         :value="rule.pattern"
-        placeholder="例: **/*.log"
+        :placeholder="rule.kind === 'glob' ? '例: **/*.{log,tmp}' : '例: logs/app.log'"
+        aria-label="削除対象"
+        :aria-describedby="rule.kind === 'glob' ? wildcardHelpId : undefined"
         @input="update(index, (r) => (r.pattern = text($event)))"
       >
       <button
@@ -118,6 +124,12 @@ const issuesFor = (id: string) => plan.issues.filter((issue) => issue.target ===
     >
       削除ルールを追加
     </button>
+    <p
+      :id="wildcardHelpId"
+      class="wildcard-help"
+    >
+      ワイルドカードは履歴内検索と同じです。* は / をまたがず、**/ は全階層が対象です。例は **/*.{log,tmp} です。
+    </p>
     <PathSearchPanel
       :rules="rules"
       :search-path="props.searchPath"
@@ -160,8 +172,16 @@ const issuesFor = (id: string) => plan.issues.filter((issue) => issue.target ===
   align-items: center;
   padding: 4px 0;
 }
+.rule input[type="text"] {
+  flex: 1;
+  min-width: 0;
+}
 .issue {
   color: #cf222e;
+  font-size: 12px;
+}
+.wildcard-help {
+  margin: 4px 0;
   font-size: 12px;
 }
 fieldset {

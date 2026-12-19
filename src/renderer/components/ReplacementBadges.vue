@@ -1,25 +1,32 @@
 <script setup lang="ts">
-import type { FileReplacement } from '@shared/types';
+import type { FileReplacement, ReplacementRuleStep } from '@shared/types';
 import { ruleBadgeLabel } from '../format';
 
-defineProps<{ replacement: FileReplacement }>();
-const emit = defineEmits<{ select: [] }>();
+defineProps<{ replacement: FileReplacement; active?: ReplacementRuleStep | undefined; tabindex?: number }>();
+const emit = defineEmits<{ select: [step: ReplacementRuleStep] }>();
 </script>
 
 <template>
-  <button
-    v-for="[label, numbers] in [
-      ['本文置換', replacement.contentRuleNumbers] as const,
-      ['パス置換', replacement.pathRuleNumbers] as const,
-    ].filter(([, ids]) => ids.length)"
-    :key="label"
-    type="button"
-    class="replacement-badge"
-    :aria-label="replacement.path + ' の ' + ruleBadgeLabel(label, numbers)"
-    @click="emit('select')"
+  <template
+    v-for="[target, label, numbers] in [
+      ['fileContent', '本文置換', replacement.contentRuleNumbers] as const,
+      ['filePath', 'パス置換', replacement.pathRuleNumbers] as const,
+    ]"
+    :key="target"
   >
-    {{ ruleBadgeLabel(label, numbers) }}
-  </button>
+    <button
+      v-for="number in numbers"
+      :key="number"
+      type="button"
+      class="replacement-badge"
+      :tabindex="tabindex"
+      :aria-label="replacement.path + ' の ' + ruleBadgeLabel(label, [number])"
+      :aria-pressed="active?.target === target && active.number === number"
+      @click.stop="emit('select', { target, number })"
+    >
+      {{ ruleBadgeLabel(label, [number]) }}
+    </button>
+  </template>
 </template>
 
 <style scoped>
@@ -33,5 +40,8 @@ const emit = defineEmits<{ select: [] }>();
   background: #dafbe1;
   font: inherit;
   cursor: pointer;
+}
+.replacement-badge[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px currentColor;
 }
 </style>

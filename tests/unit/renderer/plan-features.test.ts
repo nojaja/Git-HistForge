@@ -26,6 +26,7 @@ const ROW_CHECK = '[data-testid="row-check"]';
 const PATH_QUERY = '[data-testid="path-query"]';
 const PATH_SEARCH = '[data-testid="path-search"]';
 const SEARCH_PATHS = 'plan:searchPaths';
+const ADD_ALL_PATHS = '[data-testid="add-all-paths"]';
 
 /**
  * 履歴の1行を作る。
@@ -304,6 +305,53 @@ describe('削除ルールの履歴内パス検索', () => {
     await wrapper.get(PATH_QUERY).setValue('**/*.key');
     await wrapper.get('[data-testid="add-glob-rule"]').trigger('click');
     expect(usePlanStore().draft?.deleteRules.map((rule) => [rule.kind, rule.pattern])).toEqual([['glob', '**/*.key']]);
+  });
+
+  it('部分一致検索で選んだパスをまとめて追加し、全件追加は表示上限の外も対象にする', async () => {
+    const paths = Array.from({ length: 201 }, (_, index) => `logs/file-${index}.log`);
+    const api = installApi({
+      [SEARCH_PATHS]: ({ limit }) => ({ paths: paths.slice(0, limit), total: paths.length, truncated: limit < paths.length }),
+    });
+    const wrapper = mount(DeleteRulesTab);
+    await wrapper.get(PATH_QUERY).setValue('.log');
+    await wrapper.get(PATH_SEARCH).trigger('submit');
+    await flushPromises();
+
+    const checks = wrapper.findAll<HTMLInputElement>('[data-testid="path-result"] input');
+    await checks[0]?.setValue(true);
+    await checks[2]?.setValue(true);
+    await wrapper.get('[data-testid="add-selected-paths"]').trigger('click');
+    const draft = usePlanStore().draft;
+    expect(draft?.deleteRules.map((rule) => rule.pattern)).toEqual([paths[0], paths[2]]);
+
+    await wrapper.get(ADD_ALL_PATHS).trigger('click');
+    await flushPromises();
+    expect(api.calls).toContainEqual({ channel: SEARCH_PATHS, args: [{ query: '.log', limit: 201 }] });
+    expect(draft?.deleteRules).toHaveLength(201);
+    expect(draft?.deleteRules[200]).toMatchObject({ kind: 'path', pattern: paths[200] });
+    expect(wrapper.get(ADD_ALL_PATHS).attributes('disabled')).toBeDefined();
+    wrapper.unmount();
+  });
+
+  it('glob の検索結果を全件追加しても表示されたパスへ展開しない', async () => {
+    const api = installApi({
+      [SEARCH_PATHS]: () => ({ paths: ['logs/app1.log', 'cache/app2.tmp'], total: 239, truncated: true }),
+    });
+    const wrapper = mount(DeleteRulesTab);
+    const glob = '**/app[1-9].{log,tmp}';
+    await wrapper.get(PATH_QUERY).setValue(glob);
+    await wrapper.get(PATH_SEARCH).trigger('submit');
+    await flushPromises();
+    const add = wrapper.get(ADD_ALL_PATHS);
+    expect(add.text()).toContain('239 件');
+    await add.trigger('click');
+    expect(usePlanStore().draft?.deleteRules).toMatchObject([{ kind: 'glob', pattern: glob }]);
+    expect(api.calls.filter((entry) => entry.channel === SEARCH_PATHS)).toHaveLength(1);
+    expect(add.attributes('disabled')).toBeDefined();
+
+    await wrapper.get(PATH_QUERY).setValue('another');
+    expect(wrapper.find(ADD_ALL_PATHS).exists()).toBe(false);
+    wrapper.unmount();
   });
 
   it('検索に失敗したら理由を表示する', async () => {

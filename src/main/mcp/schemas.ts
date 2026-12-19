@@ -1,12 +1,7 @@
-import type {
-  CommitMetadataOverride,
-  DeleteRule,
-  ReplaceRule,
-  SquashDirective,
-  VerificationConfig,
-  VerificationTask,
-} from '@shared/types';
+import type { CommitMetadataOverride, SquashDirective, VerificationConfig, VerificationTask } from '@shared/types';
 import { z } from 'zod';
+
+export { deleteRuleSchema, replaceRuleSchema } from '@shared/rule-schemas';
 
 /** コミットの SHA（SHA-1、小文字 40 桁）。 */
 export const shaSchema = z.string().regex(/^[0-9a-f]{40}$/, 'SHA は小文字 16 進 40 桁で指定してください');
@@ -31,31 +26,6 @@ export const offsetSchema = z.number().int().nonnegative().default(0);
 export function limitSchema(max: number, fallback: number) {
   return z.number().int().min(1).max(max).default(fallback);
 }
-
-/** 文字列置換ルール（src/shared/types/recipe.ts の ReplaceRule）。 */
-export const replaceRuleSchema: z.ZodType<ReplaceRule> = z.strictObject({
-  id: z.string().min(1),
-  enabled: z.boolean(),
-  pattern: z.string(),
-  replacement: z.string(),
-  isRegex: z.boolean(),
-  caseSensitive: z.boolean(),
-  targets: z.strictObject({
-    fileContent: z.boolean(),
-    filePath: z.boolean(),
-    commitMessage: z.boolean(),
-    authorCommitter: z.boolean(),
-  }),
-  fileGlobFilter: z.string().exactOptional(),
-});
-
-/** ファイル削除ルール。 */
-export const deleteRuleSchema: z.ZodType<DeleteRule> = z.strictObject({
-  id: z.string().min(1),
-  enabled: z.boolean(),
-  kind: z.enum(['path', 'glob']),
-  pattern: z.string(),
-});
 
 /** Squash の指定。 */
 export const squashSchema: z.ZodType<SquashDirective> = z.strictObject({

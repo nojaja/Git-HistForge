@@ -213,7 +213,9 @@ describe('画面', () => {
 
     await wrapper.find('[data-testid="finalize"]').trigger('click');
     await settle();
-    expect(confirm).toHaveBeenCalledWith('旧オブジェクトを除去します。この操作は取り消せません');
+    expect(confirm).toHaveBeenCalledWith(
+      '出力リポジトリから旧オブジェクトを除去します（.source-mirror/ と元リポジトリは保持されます）。この操作は取り消せません',
+    );
     expect(api.calls.some((call) => call.channel === 'replay:finalize')).toBe(true);
   });
 

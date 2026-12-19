@@ -145,6 +145,8 @@ export interface CommitDetail {
   refs: string[];
   /** 第1親（ルートは空ツリー）との差分。 */
   files: FileChangeEntry[];
+  /** 編集後の行に対応する、編集元コミットの第1親との差分。 */
+  sourceFiles?: FileChangeEntry[];
   /** 親との差分一覧に対応する行がないファイルの文字列置換。 */
   otherReplacements?: FileReplacement[];
   /** 予測の親との差分に現れない削除対象。 */
@@ -177,6 +179,14 @@ export interface FileDiffRequest {
   viewId: number;
   before: DiffSide;
   after: DiffSide;
+  /** 置換前の blob から指定ルールの適用直前・直後を再現する。 */
+  rule?: ReplacementRuleStep;
+}
+
+/** ファイルに適用された置換ルールの種類と定義番号。 */
+export interface ReplacementRuleStep {
+  target: 'fileContent' | 'filePath';
+  number: number;
 }
 
 /** 読み取り専用差分（docs/specs/gui-views.md 2.5.3）。 */
@@ -197,8 +207,10 @@ export interface FileText {
 }
 
 /** 読み取り専用差分ビューに渡す全文、または本文のないファイルの概要。 */
-export type FileContent =
-  { kind: 'text'; before: FileText | null; after: FileText | null } | Exclude<FileDiff, { kind: 'text' }>;
+export type FileContent = (
+  | { kind: 'text'; before: FileText | null; after: FileText | null }
+  | Exclude<FileDiff, { kind: 'text' }>
+) & { paths?: { before: string; after: string } };
 
 /** コミットを読むリポジトリ（source: ソースミラー、output: 出力リポジトリ）。 */
 export type RepositorySide = 'source' | 'output';

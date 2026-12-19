@@ -80,6 +80,7 @@ describe('registerIpcHandlers', () => {
 
   it.each<[IpcChannel, unknown[], string, unknown[]]>([
     ['workspace:open', ['D:/ws'], 'openWorkspace', ['D:/ws']],
+    ['workspace:rebuild', ['D:/ws'], 'openWorkspace', ['D:/ws', true]],
     ['plan:save', [{ revision: 1 }, 1], 'saveRecipe', [{ revision: 1 }, 1]],
     ['replay:resolve', [true], 'runReplay', [{ kind: 'resolve', force: true }]],
     ['replay:finalize', [], 'runReplay', [{ kind: 'finalize' }]],

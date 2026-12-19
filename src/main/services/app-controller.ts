@@ -33,6 +33,7 @@ import { HistoryService } from './history-service';
 import { OperationQueue, type QueuedOperation } from './operation-queue';
 import { PlanService } from './plan-service';
 import { executeReplayCommand, type ReplayCommand } from './replay-commands';
+import { resetReplayOutput } from './replay-reset';
 import { ReplayService } from './replay-service';
 import type { OpenedWorkspace, WorkspaceService } from './workspace-service';
 
@@ -165,8 +166,9 @@ export class AppController {
    * 3. 実装理由: スタート画面からワンクリックで再開できるようにするため。
    * @returns 最近のワークスペース
    */
-  listRecent(): Promise<RecentWorkspace[]> {
-    return this.deps.recent.list();
+  async listRecent(): Promise<RecentWorkspace[]> {
+    const entries = await this.deps.recent.list();
+    return Promise.all(entries.map((entry) => this.deps.workspaces.refreshRecentStatus(entry)));
   }
 
   /**
@@ -256,16 +258,23 @@ export class AppController {
 
   /**
    * 1. 処理名: ワークスペースを開く
-   * 2. 処理概要: 開いているワークスペースを閉じてから、指定したワークスペースを開く。
+   * 2. 処理概要: 指定したワークスペースを開き、完了済みの作り直しを求められた場合は出力を初期化する。
    * 3. 実装理由: 同時に1つのワークスペースだけを操作するため。
    * @param path ワークスペースのパス
+   * @param rebuild 完了済みワークスペースを計画から作り直す場合は true
    * @returns 表示用セッション情報
    */
-  openWorkspace(path: string): Promise<SessionView> {
+  openWorkspace(path: string, rebuild = false): Promise<SessionView> {
     return this.queue.run(async () => {
       this.assertNotImporting();
       await this.closeActive();
-      return this.activate(await this.deps.workspaces.open(path));
+      const opened = await this.deps.workspaces.open(path);
+      if (rebuild) {
+        if (opened.store.current.state !== 'COMPLETED')
+          throw new AppError('NOT_EDITABLE', '完了済みのワークスペースを選んでください');
+        await resetReplayOutput(this.deps.git, opened);
+      }
+      return this.activate(opened);
     });
   }
 

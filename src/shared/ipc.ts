@@ -46,6 +46,7 @@ export interface IpcContract {
   'workspace:create': { args: [request: CreateWorkspaceRequest]; result: SessionView };
   'workspace:cancelImport': { args: []; result: undefined };
   'workspace:open': { args: [path: string]; result: SessionView };
+  'workspace:rebuild': { args: [path: string]; result: SessionView };
   'workspace:current': { args: []; result: SessionView | null };
   'workspace:close': { args: []; result: undefined };
   'workspace:discard': { args: [path: string]; result: undefined };
@@ -73,6 +74,7 @@ export interface IpcContract {
   'history:rows': { args: [request: HistoryRowsRequest]; result: HistoryRow[] };
   'history:search': { args: [request: HistorySearchRequest]; result: number[] };
   'history:detail': { args: [viewId: number, side: HistorySide, index: number]; result: CommitDetail | null };
+  'history:treeFiles': { args: [viewId: number, side: HistorySide, index: number]; result: FileChangeEntry[] };
   'history:compareRows': {
     args: [viewId: number, side: HistorySide, from: number, to: number];
     result: FileChangeEntry[];
@@ -104,6 +106,7 @@ export const IPC_CHANNELS: readonly IpcChannel[] = Object.freeze([
   'workspace:create',
   'workspace:cancelImport',
   'workspace:open',
+  'workspace:rebuild',
   'workspace:current',
   'workspace:close',
   'workspace:discard',
@@ -131,6 +134,7 @@ export const IPC_CHANNELS: readonly IpcChannel[] = Object.freeze([
   'history:rows',
   'history:search',
   'history:detail',
+  'history:treeFiles',
   'history:compareRows',
   'history:correspondence',
   'history:fileDiff',
