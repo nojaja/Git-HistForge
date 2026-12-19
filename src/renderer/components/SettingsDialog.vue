@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
+import { useEnvironmentStore } from '../stores/environment';
 import { usePreferencesStore } from '../stores/preferences';
 import McpSettingsSection from './McpSettingsSection.vue';
 
@@ -7,6 +8,7 @@ const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 
 const preferences = usePreferencesStore();
+const gitExecutable = ref('');
 const editorCommand = ref('');
 const terminalCommand = ref('');
 
@@ -14,6 +16,7 @@ watch(
   () => props.open,
   (open) => {
     if (!open) return;
+    gitExecutable.value = preferences.tools?.gitExecutable ?? '';
     editorCommand.value = preferences.tools?.editorCommand ?? '';
     terminalCommand.value = preferences.tools?.terminalCommand ?? '';
   },
@@ -27,8 +30,15 @@ watch(
  * @returns 完了
  */
 async function save(): Promise<void> {
-  const tools = { editorCommand: orDefault(editorCommand.value), terminalCommand: orDefault(terminalCommand.value) };
-  if (await preferences.saveTools(tools)) emit('close');
+  const executable = orDefault(gitExecutable.value);
+  const tools = {
+    editorCommand: orDefault(editorCommand.value),
+    terminalCommand: orDefault(terminalCommand.value),
+    ...(executable ? { gitExecutable: executable } : {}),
+  };
+  if (!(await preferences.saveTools(tools))) return;
+  emit('close');
+  void useEnvironmentStore().load();
 }
 
 const orDefault = (text: string): string | null => (text.trim() === '' ? null : text.trim());
@@ -45,6 +55,15 @@ const orDefault = (text: string): string | null => (text.trim() === '' ? null : 
       aria-label="設定"
     >
       <h2>外部ツール</h2>
+      <label>
+        Git 実行ファイル
+        <input
+          v-model="gitExecutable"
+          type="text"
+          placeholder="環境変数 PATH 上の git"
+          data-testid="git-executable"
+        >
+      </label>
       <label>
         外部エディタのコマンド
         <input

@@ -1,21 +1,23 @@
 <script setup lang="ts">
 import type { DeleteRule, PathSearchResult } from '@shared/types';
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { call, errorMessage } from '../../api';
 
 /** 1 回の検索で表示する件数の上限。 */
 const SEARCH_LIMIT = 200;
 
-const props = defineProps<{ rules: readonly DeleteRule[] }>();
+const props = defineProps<{ rules: readonly DeleteRule[]; searchPath?: string | undefined }>();
 const emit = defineEmits<{ add: [kind: DeleteRule['kind'], pattern: string] }>();
 
 const query = ref('');
 const result = ref<PathSearchResult | null>(null);
 const error = ref<string | null>(null);
 const searching = ref(false);
+const exact = ref(false);
+let currentRequest = 0;
 
 const registered = computed(() => new Set(props.rules.map((rule) => `${rule.kind}:${rule.pattern}`)));
-const isGlob = computed(() => /[*?[\]{}]/.test(query.value.trim()));
+const isGlob = computed(() => !exact.value && /[*?[\]{}]/.test(query.value.trim()));
 
 /**
  * 1. 処理名: パスの検索
@@ -24,17 +26,28 @@ const isGlob = computed(() => /[*?[\]{}]/.test(query.value.trim()));
  * @returns 完了
  */
 async function search(): Promise<void> {
+  const request = ++currentRequest;
   searching.value = true;
   error.value = null;
   try {
-    result.value = await call('plan:searchPaths', { query: query.value, limit: SEARCH_LIMIT });
+    const found = await call('plan:searchPaths', { query: query.value, limit: SEARCH_LIMIT, ...(exact.value ? { mode: 'exact' } : {}) });
+    if (request === currentRequest) result.value = found;
   } catch (caught) {
+    if (request !== currentRequest) return;
     result.value = null;
     error.value = errorMessage(caught);
   } finally {
-    searching.value = false;
+    if (request === currentRequest) searching.value = false;
   }
 }
+
+watch(() => props.searchPath, (path) => {
+  if (path === undefined) return;
+  query.value = path;
+  exact.value = true;
+  result.value = null;
+  void search();
+}, { immediate: true });
 
 const has = (kind: DeleteRule['kind'], pattern: string): boolean => registered.value.has(`${kind}:${pattern}`);
 </script>
@@ -52,6 +65,7 @@ const has = (kind: DeleteRule['kind'], pattern: string): boolean => registered.v
         placeholder="部分一致、または glob（例: **/*.key）"
         aria-label="履歴内のファイルを検索"
         data-testid="path-query"
+        @input="exact = false"
       >
       <button
         type="submit"

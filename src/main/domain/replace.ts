@@ -1,5 +1,6 @@
+import { createGlobMatcher, type PathMatcher, pathPatternErrorMessage, validateGlobPattern } from '@shared/git-glob';
+import { createReplaceRegex } from '@shared/replace-pattern';
 import type { ReplaceRule } from '@shared/types';
-import { createGlobMatcher, type PathMatcher, pathPatternErrorMessage, validateGlobPattern } from './glob';
 
 /** 置換ルールの検証エラー種別。 */
 export type ReplaceRuleErrorCode = 'EMPTY_PATTERN' | 'INVALID_REGEX' | 'INVALID_GLOB_FILTER';
@@ -61,29 +62,6 @@ export interface ReplaceResult {
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 /**
- * 1. 処理名: 正規表現特殊文字のエスケープ
- * 2. 処理概要: 単純文字列を正規表現の中で文字どおりに一致させるためにエスケープする。
- * 3. 実装理由: 大小区別なしの単純文字列を `i` フラグ付き正規表現で処理するため（docs/domain.md 3.1.1）。
- * @param text エスケープする文字列
- * @returns エスケープ後の文字列
- */
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/**
- * 1. 処理名: 正規表現フラグ決定
- * 2. 処理概要: 置換ルールから正規表現フラグ（常に `g`、大小区別なしで `i`、必要に応じ `u`）を組み立てる。
- * 3. 実装理由: multiline / dotAll を付与しない規則（docs/domain.md 3.1.1）を1か所で守るため。
- * @param rule 置換ルール
- * @param unicode `u` フラグを付けるか
- * @returns フラグ文字列
- */
-function regexFlags(rule: ReplaceRule, unicode: boolean): string {
-  return `g${unicode ? 'u' : ''}${rule.caseSensitive ? '' : 'i'}`;
-}
-
-/**
  * 1. 処理名: 置換ルール検証
  * 2. 処理概要: パターンの空チェック、正規表現の構文、fileGlobFilter の形式を検証する。
  * 3. 実装理由: 不正なルールを入力時点でエラー表示し、リプレイ開始をブロックするため（docs/specs/rewrite-rules-and-plan.md 2.2）。
@@ -96,7 +74,7 @@ export function validateReplaceRule(rule: ReplaceRule): ReplaceRuleError[] {
     errors.push({ ruleId: rule.id, code: 'EMPTY_PATTERN', message: '検索パターンが空です' });
   } else if (rule.isRegex) {
     try {
-      new RegExp(rule.pattern, regexFlags(rule, true));
+      createReplaceRegex(rule, true);
     } catch (error) {
       errors.push({ ruleId: rule.id, code: 'INVALID_REGEX', message: `正規表現が不正です: ${String(error)}` });
     }
@@ -112,13 +90,12 @@ export function validateReplaceRule(rule: ReplaceRule): ReplaceRuleError[] {
  * 1. 処理名: latin1 用正規表現の生成
  * 2. 処理概要: `u` フラグなしの正規表現を生成する。`u` 前提の構文で生成できない場合は null を返す。
  * 3. 実装理由: 非UTF-8 の対象をバイト透過で照合するため（docs/domain.md 3.1.1）。
- * @param source 正規表現のソース
  * @param rule 置換ルール
  * @returns 正規表現または null
  */
-function tryLatin1Regex(source: string, rule: ReplaceRule): RegExp | null {
+function tryLatin1Regex(rule: ReplaceRule): RegExp | null {
   try {
-    return new RegExp(source, regexFlags(rule, false));
+    return createReplaceRegex(rule, false);
   } catch {
     return null;
   }
@@ -139,11 +116,10 @@ function buildMatcher(rule: ReplaceRule): RegexMatcher | BytesMatcher {
       replacement: Buffer.from(rule.replacement, 'utf8'),
     };
   }
-  const source = rule.isRegex ? rule.pattern : escapeRegExp(rule.pattern);
   return {
     kind: 'regex',
-    unicode: new RegExp(source, regexFlags(rule, true)),
-    latin1: tryLatin1Regex(source, rule),
+    unicode: createReplaceRegex(rule, true),
+    latin1: tryLatin1Regex(rule),
     replacement: rule.isRegex ? rule.replacement : rule.replacement.replaceAll('$', '$$$$'),
   };
 }

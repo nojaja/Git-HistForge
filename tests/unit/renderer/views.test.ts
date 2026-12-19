@@ -218,7 +218,7 @@ describe('画面', () => {
   });
 
   it('Complete: 安全性バッジとソースミラーの注意を表示し、出力リポジトリをターミナルで開ける（G9）', async () => {
-    const api = installApi({ 'external:open': () => undefined });
+    const api = installApi({ 'external:open': () => undefined, 'replay:reset': () => undefined });
     openWorkspace(
       sessionView({
         state: 'COMPLETED',
@@ -257,5 +257,16 @@ describe('画面', () => {
       'outputRepo',
       'terminal',
     ]);
+    expect(wrapper.find('.main-pane [data-testid="summary-grid"]').exists()).toBe(true);
+    expect(wrapper.find('.left .history-compare').exists()).toBe(true);
+    expect(wrapper.find('.right .tabs').exists()).toBe(true);
+    const confirm = stubConfirm(false);
+    const reset = wrapper.get('[data-testid="rebuild"]');
+    await reset.trigger('click');
+    expect(api.calls.some((call) => call.channel === 'replay:reset')).toBe(false);
+    confirm.mockReturnValue(true);
+    await reset.trigger('click');
+    await settle();
+    expect(api.calls.some((call) => call.channel === 'replay:reset')).toBe(true);
   });
 });

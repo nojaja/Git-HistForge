@@ -50,7 +50,12 @@ function asBoolean(value: unknown, fallback: boolean): boolean {
  */
 export function normalizeExternalToolSettings(value: unknown): ExternalToolSettings {
   const record = asRecord(value);
-  return { editorCommand: commandOf(record['editorCommand']), terminalCommand: commandOf(record['terminalCommand']) };
+  const gitExecutable = commandOf(record['gitExecutable']);
+  return {
+    editorCommand: commandOf(record['editorCommand']),
+    terminalCommand: commandOf(record['terminalCommand']),
+    ...(gitExecutable ? { gitExecutable } : {}),
+  };
 }
 
 /**

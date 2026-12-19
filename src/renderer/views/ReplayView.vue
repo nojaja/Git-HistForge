@@ -86,7 +86,9 @@ async function abort(): Promise<void> {
  * @returns 完了
  */
 async function resetToPlanning(): Promise<void> {
-  if (window.confirm('出力リポジトリをリセットして計画に戻ります。よろしいですか？')) await replay.act('replay:reset');
+  if (!window.confirm('出力リポジトリと実行結果を破棄して計画に戻ります。よろしいですか？')) return;
+  if (ABORTABLE.has(state.value) && !(await replay.act('replay:abort'))) return;
+  await replay.act('replay:reset');
 }
 </script>
 
@@ -137,13 +139,13 @@ async function resetToPlanning(): Promise<void> {
         最終化
       </button>
       <button
-        v-if="state === 'ABORTED'"
+        v-if="state === 'ABORTED' || ABORTABLE.has(state)"
         type="button"
         :disabled="running !== null"
         data-testid="reset"
         @click="resetToPlanning"
       >
-        再計画へ戻る
+        作り直す
       </button>
     </header>
     <p

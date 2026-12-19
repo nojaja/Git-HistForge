@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import type { HistoryColumn, HistoryRow, RowPlaceholder } from '@shared/types';
+import type { ChangeBadge, HistoryColumn, HistoryRow, RowPlaceholder } from '@shared/types';
 import { storeToRefs } from 'pinia';
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { errorMessage } from '../api';
-import { BADGE_LABELS, formatTime, shortSha } from '../format';
+import { BADGE_LABELS, formatTime, ruleBadgeLabel, shortSha } from '../format';
 import { usePreferencesStore } from '../stores/preferences';
 import GraphCell from './GraphCell.vue';
 
@@ -11,6 +11,7 @@ const props = withDefaults(
   defineProps<{
     title: string;
     rowCount: number;
+    commitCount?: number | null;
     laneCount: number;
     rowAt: (index: number) => HistoryRow | undefined;
     ensure: (start: number, count: number) => Promise<void> | void;
@@ -29,6 +30,7 @@ const props = withDefaults(
     viewKey?: number | string;
   }>(),
   {
+    commitCount: null,
     search: null,
     selected: null,
     compareTo: null,
@@ -65,6 +67,8 @@ const { ui } = storeToRefs(usePreferencesStore());
 const preferences = usePreferencesStore();
 const viewport = ref<HTMLElement | null>(null);
 const viewportHeight = ref(480);
+const header = ref<HTMLElement | null>(null);
+let observer: ResizeObserver | undefined;
 const localScroll = ref(props.scrollTop);
 const searchOpen = ref(false);
 const query = ref('');
@@ -81,7 +85,7 @@ const columns = computed(() => {
   return all.filter((column) => column === 'description' || visible[column]);
 });
 const widthOf = (column: HistoryColumn): number => ui.value?.columnWidths[column] ?? 120;
-const graphWidth = computed(() => Math.max(1, props.laneCount) * 14 + 4);
+const graphWidth = computed(() => Math.max(42, Math.max(1, props.laneCount) * 14 + 4));
 const first = computed(() => Math.max(0, Math.floor(localScroll.value / ROW_HEIGHT) - OVERSCAN));
 const last = computed(() =>
   Math.min(props.rowCount - 1, Math.ceil((localScroll.value + viewportHeight.value) / ROW_HEIGHT) + OVERSCAN),
@@ -92,6 +96,8 @@ const visibleIndices = computed(() =>
     : Array.from({ length: last.value - first.value + 1 }, (_, offset) => first.value + offset),
 );
 const hitSet = computed(() => new Set(hits.value));
+const badgeLabel = (badge: ChangeBadge, index: number): string =>
+  ruleBadgeLabel(BADGE_LABELS[badge], badge === 'replacement' ? props.rowAt(index)?.replacementRuleNumbers : undefined);
 
 watch([first, last, () => props.rowCount, () => props.viewKey], () => void props.ensure(first.value, last.value - first.value + 1), {
   immediate: true,
@@ -105,8 +111,17 @@ watch(
 );
 
 onMounted(() => {
-  if (viewport.value) viewportHeight.value = viewport.value.clientHeight || viewportHeight.value;
+  const element = viewport.value;
+  if (!element) return;
+  const measure = (): void => {
+    viewportHeight.value = Math.max(0, element.clientHeight - (header.value?.offsetHeight ?? 0));
+  };
+  measure();
+  if (typeof ResizeObserver === 'undefined') return;
+  observer = new ResizeObserver(measure);
+  observer.observe(element);
 });
+onBeforeUnmount(() => observer?.disconnect());
 
 /**
  * 1. 処理名: スクロールの反映
@@ -117,7 +132,6 @@ onMounted(() => {
 function onScroll(event: Event): void {
   const target = event.target as HTMLElement;
   localScroll.value = target.scrollTop;
-  viewportHeight.value = target.clientHeight || viewportHeight.value;
   emit('update:scrollTop', target.scrollTop);
 }
 
@@ -131,9 +145,9 @@ function scrollToIndex(index: number): void {
   const top = index * ROW_HEIGHT;
   const view = viewport.value;
   if (!view) return;
-  if (top >= view.scrollTop && top + ROW_HEIGHT <= view.scrollTop + view.clientHeight) return;
+  if (top >= view.scrollTop && top + ROW_HEIGHT <= view.scrollTop + viewportHeight.value) return;
   // scroll イベント（onScroll）で位置の記録と通知を行う
-  view.scrollTop = Math.max(0, top - view.clientHeight / 2);
+  view.scrollTop = Math.max(0, top - viewportHeight.value / 2);
 }
 
 /**
@@ -217,7 +231,7 @@ async function onSearchKey(event: KeyboardEvent): Promise<void> {
   moveTo(hits.value[hitCursor.value] ?? null);
 }
 
-watch([query, regex, caseSensitive], () => {
+watch([query, regex, caseSensitive, () => props.viewKey], () => {
   hits.value = [];
   hitCursor.value = -1;
 });
@@ -292,7 +306,7 @@ defineExpose({ scrollToIndex });
   >
     <header class="graph-title">
       <span>{{ title }}</span>
-      <span class="row-count">{{ rowCount }} 行</span>
+      <span class="row-count">{{ commitCount ?? rowCount }} コミット</span>
     </header>
     <div
       v-if="searchOpen"
@@ -315,124 +329,131 @@ defineExpose({ scrollToIndex });
       >.*</label>
       <span class="search-status">{{ searchError ?? (hits.length > 0 ? `${hitCursor + 1} / ${hits.length}` : '') }}</span>
     </div>
-    <div class="graph-header">
-      <span
-        v-if="checked"
-        class="col-check"
-        :title="checkHeader"
-      >✓</span>
-      <span
-        class="col-graph"
-        :style="{ width: `${graphWidth}px` }"
-      >Graph</span>
-      <span
-        v-for="column in columns"
-        :key="column"
-        :class="`col-${column}`"
-        :style="{ width: `${widthOf(column)}px` }"
-      >
-        {{ { description: 'Description', date: 'Date', author: 'Author', commit: 'Commit' }[column] }}
-        <button
-          type="button"
-          class="resize-handle"
-          aria-label="列幅を変更"
-          tabindex="-1"
-          @mousedown.prevent="startResize(column, $event)"
-        />
-      </span>
-      <span
-        v-if="extraHeader"
-        class="col-extra"
-      >{{ extraHeader }}</span>
-    </div>
     <div
       ref="viewport"
       class="graph-viewport"
       data-testid="graph-viewport"
       @scroll="onScroll"
     >
-      <div
-        class="graph-spacer"
-        :style="{ height: `${rowCount * ROW_HEIGHT}px` }"
-      >
+      <div class="graph-content">
         <div
-          v-for="index in visibleIndices"
-          :key="index"
-          class="graph-line"
-          :style="{ transform: `translateY(${index * ROW_HEIGHT}px)`, height: `${ROW_HEIGHT}px` }"
+          ref="header"
+          class="graph-header"
         >
           <span
             v-if="checked"
             class="col-check"
+            :title="checkHeader"
+          >✓</span>
+          <span
+            class="col-graph"
+            :style="{ width: `${graphWidth}px` }"
+          >Graph</span>
+          <span
+            v-for="column in columns"
+            :key="column"
+            :class="`col-${column}`"
+            :style="{ width: `${widthOf(column)}px` }"
           >
-            <input
-              v-if="rowAt(index) && !rowAt(index)?.placeholder"
-              type="checkbox"
-              :checked="checked(rowAt(index) as HistoryRow)"
-              :aria-label="`${shortSha((rowAt(index) as HistoryRow).sha)}: ${checkHeader}`"
-              data-testid="row-check"
-              @change="emit('check', index, ($event.target as HTMLInputElement).checked)"
-            >
+            {{ { description: 'Description', date: 'Date', author: 'Author', commit: 'Commit' }[column] }}
+            <button
+              type="button"
+              class="resize-handle"
+              aria-label="列幅を変更"
+              tabindex="-1"
+              @mousedown.prevent="startResize(column, $event)"
+            />
           </span>
-          <button
-          type="button"
-          class="graph-row"
-          :data-index="index"
-          :aria-pressed="index === selected"
-          data-testid="graph-row"
-          :class="{
-            selected: index === selected,
-            'compare-to': index === compareTo,
-            highlighted: index === highlighted,
-            current: index === current,
-            hit: hitSet.has(index),
-            placeholder: rowAt(index)?.placeholder,
-          }"
-          @click="emit('select', index, $event.ctrlKey || $event.metaKey)"
-          @keydown="onKeydown"
+          <span
+            v-if="extraHeader"
+            class="col-extra"
+          >{{ extraHeader }}</span>
+        </div>
+        <div
+          class="graph-spacer"
+          :style="{ height: `${rowCount * ROW_HEIGHT}px` }"
         >
-          <template v-if="rowAt(index)">
+          <div
+            v-for="index in visibleIndices"
+            :key="index"
+            class="graph-line"
+            :style="{ transform: `translateY(${index * ROW_HEIGHT}px)`, height: `${ROW_HEIGHT}px` }"
+          >
             <span
-              class="col-graph"
-              :title="tooltip(rowAt(index) as HistoryRow)"
+              v-if="checked"
+              class="col-check"
             >
-              <GraphCell
-                :layout="(rowAt(index) as HistoryRow).layout"
-                :lane-count="laneCount"
-                :height="ROW_HEIGHT"
-              />
+              <input
+                v-if="rowAt(index) && !rowAt(index)?.placeholder"
+                type="checkbox"
+                :checked="checked(rowAt(index) as HistoryRow)"
+                :aria-label="`${shortSha((rowAt(index) as HistoryRow).sha)}: ${checkHeader}`"
+                data-testid="row-check"
+                @change="emit('check', index, ($event.target as HTMLInputElement).checked)"
+              >
             </span>
-            <span
-              v-for="column in columns"
-              :key="column"
-              :class="`col-${column}`"
-              :style="{ width: `${widthOf(column)}px` }"
+            <button
+              type="button"
+              class="graph-row"
+              :data-index="index"
+              :aria-pressed="index === selected"
+              data-testid="graph-row"
+              :class="{
+                selected: index === selected,
+                'compare-to': index === compareTo,
+                highlighted: index === highlighted,
+                current: index === current,
+                hit: hitSet.has(index),
+                placeholder: rowAt(index)?.placeholder,
+              }"
+              @click="emit('select', index, $event.ctrlKey || $event.metaKey)"
+              @keydown="onKeydown"
             >
-              <template v-if="column === 'description'">
+              <template v-if="rowAt(index)">
                 <span
-                  v-for="refName in visibleRefs(rowAt(index) as HistoryRow)"
-                  :key="refName"
-                  class="ref-label"
-                  :class="refName.startsWith('refs/tags/') ? 'tag' : 'branch'"
-                >{{ refName.replace(/^refs\/(heads|tags)\//, '') }}</span>
+                  class="col-graph"
+                  :style="{ width: graphWidth + 'px' }"
+                  :title="tooltip(rowAt(index) as HistoryRow)"
+                >
+                  <GraphCell
+                    :layout="(rowAt(index) as HistoryRow).layout"
+                    :lane-count="laneCount"
+                    :height="ROW_HEIGHT"
+                  />
+                </span>
                 <span
-                  v-for="badge in (rowAt(index) as HistoryRow).badges"
-                  :key="badge"
-                  class="badge"
-                  :data-badge="badge"
-                >{{ BADGE_LABELS[badge] }}</span>
-                {{ description(rowAt(index) as HistoryRow) }}
+                  v-for="column in columns"
+                  :key="column"
+                  :class="`col-${column}`"
+                  :style="{ width: `${widthOf(column)}px` }"
+                >
+                  <template v-if="column === 'description'">
+                    <span
+                      v-for="badge in (rowAt(index) as HistoryRow).badges"
+                      :key="badge"
+                      class="badge"
+                      :data-badge="badge"
+                      :title="badgeLabel(badge, index)"
+                    >{{ badgeLabel(badge, index) }}</span>
+                    <span
+                      v-for="refName in visibleRefs(rowAt(index) as HistoryRow)"
+                      :key="refName"
+                      class="ref-label"
+                      :class="refName.startsWith('refs/tags/') ? 'tag' : 'branch'"
+                    >{{ refName.replace(/^refs\/(heads|tags)\//, '') }}</span>
+                    {{ description(rowAt(index) as HistoryRow) }}
+                  </template>
+                  <template v-else-if="column === 'date'">{{ formatTime((rowAt(index) as HistoryRow).authorTime) }}</template>
+                  <template v-else-if="column === 'author'">{{ (rowAt(index) as HistoryRow).authorName }}</template>
+                  <template v-else>{{ shortSha((rowAt(index) as HistoryRow).sha) }}</template>
+                </span>
+                <span
+                  v-if="extra"
+                  class="col-extra"
+                >{{ extra(rowAt(index) as HistoryRow) }}</span>
               </template>
-              <template v-else-if="column === 'date'">{{ formatTime((rowAt(index) as HistoryRow).authorTime) }}</template>
-              <template v-else-if="column === 'author'">{{ (rowAt(index) as HistoryRow).authorName }}</template>
-              <template v-else>{{ shortSha((rowAt(index) as HistoryRow).sha) }}</template>
-            </span>
-            <span
-              v-if="extra"
-              class="col-extra"
-            >{{ extra(rowAt(index) as HistoryRow) }}</span>
-          </template>
-          </button>
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -480,10 +501,15 @@ defineExpose({ scrollToIndex });
   white-space: nowrap;
 }
 .graph-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #fff;
   border-bottom: 1px solid #d0d7de;
   color: #57606a;
 }
 .graph-header > span {
+  flex: none;
   position: relative;
   padding: 2px 4px;
   box-sizing: border-box;
@@ -501,9 +527,13 @@ defineExpose({ scrollToIndex });
 }
 .graph-viewport {
   flex: 1;
-  overflow: auto;
+  overflow: scroll auto;
   position: relative;
   min-height: 0;
+}
+.graph-content {
+  width: max-content;
+  min-width: 100%;
 }
 .graph-spacer {
   position: relative;
@@ -561,8 +591,8 @@ defineExpose({ scrollToIndex });
   color: #8c959f;
   font-style: italic;
 }
-.col-graph {
-  flex: none;
+.graph-row > .col-graph {
+  padding: 0;
 }
 .col-extra {
   flex: none;
@@ -589,10 +619,16 @@ defineExpose({ scrollToIndex });
   background: #eaeef2;
   color: #24292f;
 }
-.badge[data-badge='dropped'] {
+.badge[data-badge='dropped'],
+.badge[data-badge='deletions'] {
   background: #ffebe9;
   color: #a40e26;
 }
+.badge[data-badge='replacement'] {
+  background: #dafbe1;
+  color: #116329;
+}
+.badge[data-badge='edited'],
 .badge[data-badge='manual'] {
   background: #fbefff;
   color: #6639ba;

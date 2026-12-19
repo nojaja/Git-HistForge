@@ -2,18 +2,22 @@
 import type { CompareMode, HistoryRow, HistorySide, HistorySource, RewriteRecipe } from '@shared/types';
 import { storeToRefs } from 'pinia';
 import { computed, nextTick, ref, watch } from 'vue';
-import { call } from '../api';
+import { call, errorMessage } from '../api';
 import { useHistoryView } from '../composables/useHistoryView';
 import { usePreferencesStore } from '../stores/preferences';
 import CommitDetailPanel from './CommitDetailPanel.vue';
 import HistoryGraph from './HistoryGraph.vue';
 import SplitHandle from './SplitHandle.vue';
 
-/** 選択した行に対応する編集元のコミット。 */
+/** 選択したグラフの行と、編集元の対応行。 */
 export interface CommitSelection {
   viewId: number;
+  side: HistorySide;
+  index: number;
   leftIndex: number;
   origSha: string;
+  compareFrom: number | null;
+  correspondenceIndex: number | null;
 }
 
 const props = withDefaults(
@@ -23,8 +27,12 @@ const props = withDefaults(
     recipe?: RewriteRecipe | null;
     /** 比較表示（false は編集元のみ）。 */
     compare?: boolean;
+    /** 単独表示で表示する側。 */
+    singleSide?: HistorySide;
     /** 変わると表示を作り直す値（レシピの版数・確定件数など）。 */
     reloadKey?: string | number;
+    /** コミット詳細を親画面で表示する。 */
+    externalDetails?: boolean;
     /** 処理中・一時停止中のコミット（編集元の SHA）。 */
     currentSha?: string | null;
     rightTitle?: string;
@@ -40,7 +48,9 @@ const props = withDefaults(
   {
     recipe: null,
     compare: true,
+    singleSide: 'left',
     reloadKey: 0,
+    externalDetails: false,
     currentSha: null,
     rightTitle: '編集後',
     rightExtra: null,
@@ -65,30 +75,38 @@ const leftGraph = ref<InstanceType<typeof HistoryGraph> | null>(null);
 const rightGraph = ref<InstanceType<typeof HistoryGraph> | null>(null);
 const leftScroll = ref(0);
 const rightScroll = ref(0);
-const selection = ref<{ side: HistorySide; index: number } | null>(null);
+const selection = ref<{ side: HistorySide; index: number; leftIndex: number; origSha: string; counterpart: number | null } | null>(null);
+let reloadRequest = 0;
 const compareFrom = ref<number | null>(null);
 const following = ref(true);
 const currentIndex = ref<number | null>(null);
 const panes = ref<HTMLElement | null>(null);
+const container = ref<HTMLElement | null>(null);
+const DEFAULT_LEFT_RATIO = 0.5;
+const DEFAULT_DETAIL_HEIGHT = 260;
 /** 比較表示での左（編集元）の幅の割合。 */
-const leftRatio = ref(0.5);
+const leftRatio = ref(DEFAULT_LEFT_RATIO);
+let widthOrigin = DEFAULT_LEFT_RATIO;
 /** コミット詳細の高さ（px）。 */
-const detailHeight = ref(260);
+const detailHeight = ref(DEFAULT_DETAIL_HEIGHT);
+let heightOrigin = DEFAULT_DETAIL_HEIGHT;
+const HISTORY_SEARCH = 'history:search';
 const MIN_RATIO = 0.15;
 const MAX_RATIO = 0.85;
 const MIN_DETAIL_HEIGHT = 80;
-const leftStyle = computed(() => (props.compare ? { flex: `0 0 ${(leftRatio.value * 100).toFixed(1)}%` } : {}));
+const leftStyle = computed(() => (props.compare ? { boxSizing: 'border-box' as const, flex: `0 0 ${(leftRatio.value * 100).toFixed(1)}%` } : {}));
 
 /**
  * 1. 処理名: 左右のグラフの幅の調整
  * 2. 処理概要: 仕切りの移動量に合わせて左のグラフの幅の割合を変える（15〜85%）。
  * 3. 実装理由: 編集元と編集後のどちらを広く見るかを利用者が選べるようにするため。
  * @param delta 移動量（px）
+ * @param origin 移動開始位置の比率
  */
-function resizePanes(delta: number): void {
+function resizePanes(delta: number, origin = leftRatio.value): void {
   const width = panes.value?.clientWidth ?? 0;
   if (width <= 0) return;
-  leftRatio.value = Math.min(MAX_RATIO, Math.max(MIN_RATIO, leftRatio.value + delta / width));
+  leftRatio.value = Math.min(MAX_RATIO, Math.max(MIN_RATIO, origin + delta / width));
 }
 
 /**
@@ -96,9 +114,11 @@ function resizePanes(delta: number): void {
  * 2. 処理概要: 仕切りの移動量に合わせてコミット詳細の高さを変える（上へ動かすと高くなる）。
  * 3. 実装理由: グラフとコミット詳細の表示の配分を利用者が選べるようにするため。
  * @param delta 移動量（px）
+ * @param origin 移動開始時の高さ
  */
-function resizeDetail(delta: number): void {
-  detailHeight.value = Math.max(MIN_DETAIL_HEIGHT, detailHeight.value - delta);
+function resizeDetail(delta: number, origin = detailHeight.value): void {
+  const maxHeight = (container.value?.clientHeight ?? 0) * 0.65;
+  detailHeight.value = Math.max(MIN_DETAIL_HEIGHT, Math.min(maxHeight, origin - delta));
 }
 
 /**
@@ -108,13 +128,79 @@ function resizeDetail(delta: number): void {
  * @returns 完了
  */
 async function reload(): Promise<void> {
+  const request = ++reloadRequest;
+  const previousView = view.info.value?.viewId;
   await view.open({
     source: props.source,
     mode: mode.value,
     ...(props.source === 'plan' && props.recipe ? { recipe: props.recipe } : {}),
   });
-  if (selection.value && selection.value.index >= (view.info.value?.[selection.value.side].rowCount ?? 0))
-    selection.value = null;
+  const selected = selection.value;
+  const info = view.info.value;
+  if (request !== reloadRequest || !selected || !info || previousView === info.viewId) return;
+  try {
+    await restoreSelection(selected, info.viewId);
+  } catch (error) {
+    if (view.info.value?.viewId === info.viewId) view.error.value = errorMessage(error);
+  }
+}
+
+/**
+ * ビュー更新後も元コミットを基準に選択を維持する。
+ * @param selected 更新前の選択
+ * @param viewId 更新後のビュー
+ */
+async function restoreSelection(selected: NonNullable<typeof selection.value>, viewId: number): Promise<void> {
+  await view.ensure('left', selected.leftIndex, 1);
+  const row = view.rowAt('left', selected.leftIndex);
+  const index = row?.sha === selected.origSha ? selected.leftIndex : await locateOriginal(viewId, selected.origSha);
+  if (selection.value !== selected || view.info.value?.viewId !== viewId) return;
+  if (index === null) {
+    closeSelection();
+    return;
+  }
+  const right = restoredRightIndex(selected.side, index);
+  if (right !== null) await view.ensure('right', right, 1);
+  if (selection.value !== selected || view.info.value?.viewId !== viewId) return;
+  selectVisibleCounterpart(index, right);
+}
+
+/**
+ * 選択していたコミットに対応する、表示中のグラフ行を選ぶ。
+ * @param index 編集元の行番号
+ * @param right 編集後の行番号
+ */
+function selectVisibleCounterpart(index: number, right: number | null): void {
+  if (right !== null && view.rowAt('right', right)) select('right', right, false);
+  else if (props.compare || props.singleSide === 'left') select('left', index, false);
+  else closeSelection();
+}
+
+/**
+ * 選択していた予測行を更新後の表示モードで特定する。
+ * @param side 更新前に選択していた側
+ * @param index 編集元の行番号
+ * @returns 予測側の行番号
+ */
+function restoredRightIndex(side: HistorySide, index: number): number | null {
+  const target = props.compare ? side : props.singleSide;
+  if (target !== 'right') return null;
+  return mode.value === 'aligned' ? index : (view.rowAt('left', index)?.counterpart ?? null);
+}
+
+/**
+ * 行番号が変わった場合に SHA で選択した元コミットを探す。
+ * @param viewId ビュー
+ * @param sha 元コミット ID
+ * @returns 新しい行番号
+ */
+async function locateOriginal(viewId: number, sha: string): Promise<number | null> {
+  const hits = await call(HISTORY_SEARCH, { viewId, side: 'left', query: sha, regex: false, caseSensitive: false });
+  for (const index of hits) {
+    await view.ensure('left', index, 1);
+    if (view.rowAt('left', index)?.sha === sha) return index;
+  }
+  return null;
 }
 
 watch(
@@ -122,6 +208,16 @@ watch(
   () => void reload(),
   { immediate: true },
 );
+
+watch(() => [props.compare, props.singleSide], () => {
+  const selected = selection.value;
+  const viewId = view.info.value?.viewId;
+  if (!props.compare && selected && selected.side !== props.singleSide && viewId !== undefined) {
+    void restoreSelection(selected, viewId).catch((error: unknown) => {
+      if (view.info.value?.viewId === viewId) view.error.value = errorMessage(error);
+    });
+  }
+});
 
 /**
  * 1. 処理名: 現在行の特定
@@ -135,7 +231,7 @@ async function locateCurrent(): Promise<void> {
     currentIndex.value = null;
     return;
   }
-  const found = await call('history:search', {
+  const found = await call(HISTORY_SEARCH, {
     viewId,
     side: 'left',
     query: props.currentSha,
@@ -161,14 +257,28 @@ watch(rightScroll, (value) => {
 });
 
 const other = (side: HistorySide): HistorySide => (side === 'left' ? 'right' : 'left');
-const counterpart = computed(() => {
-  if (!selection.value) return null;
-  return view.rowAt(selection.value.side, selection.value.index)?.counterpart ?? null;
+const counterpart = computed(() => selection.value?.counterpart ?? null);
+const leftIndex = computed(() => selection.value?.leftIndex ?? null);
+const rightIndex = computed(() => selection.value?.side === 'right' ? selection.value.index : counterpart.value);
+const predictionDropIndex = computed(() => {
+  const index = rightIndex.value;
+  if (props.source !== 'plan' || index === null) return null;
+  const row = view.rowAt('right', index);
+  return row?.placeholder === 'dropped' && row.badges.some((badge) => badge === 'replacement' || badge === 'deletions')
+    ? row.index
+    : null;
 });
-const correspondenceIndex = computed(() => {
-  if (!props.compare || !selection.value) return null;
-  return selection.value.side === 'left' ? selection.value.index : counterpart.value;
+const selectedCorrespondenceIndex = computed(() => {
+  if (props.source === 'output') return leftIndex.value;
+  return selection.value?.side === 'right' ? predictionDropIndex.value : null;
 });
+
+
+/** 詳細を閉じ、親画面の選択も解除する。 */
+function closeSelection(): void {
+  selection.value = null;
+  emit('selectCommit', null);
+}
 
 /**
  * 1. 処理名: 行の選択
@@ -181,12 +291,17 @@ const correspondenceIndex = computed(() => {
 function select(side: HistorySide, index: number, withCtrl: boolean): void {
   const previous = selection.value;
   compareFrom.value = withCtrl && previous?.side === side ? previous.index : null;
-  selection.value = { side, index };
   const row = view.rowAt(side, index);
-  const leftIndex = side === 'left' ? index : (row?.counterpart ?? null);
+  const leftIndex = side === 'left' ? index : (row?.counterpart ?? (mode.value === 'aligned' ? index : null));
   const origSha = row?.origSha ?? (side === 'left' ? row?.sha : null);
   const viewId = view.info.value?.viewId;
-  emit('selectCommit', viewId !== undefined && leftIndex !== null && origSha ? { viewId, leftIndex, origSha } : null);
+  if (viewId === undefined || leftIndex === null || !origSha) return;
+  selection.value = { side, index, leftIndex, origSha, counterpart: row?.counterpart ?? null };
+  emit('selectCommit', {
+    viewId, side, index, leftIndex, origSha,
+    compareFrom: compareFrom.value,
+    correspondenceIndex: selectedCorrespondenceIndex.value,
+  });
   const target = row?.counterpart;
   if (target === null || target === undefined) return;
   const graph = other(side) === 'left' ? leftGraph.value : rightGraph.value;
@@ -217,7 +332,7 @@ function setMode(next: CompareMode): Promise<void> {
 }
 
 const search = (side: HistorySide) => (query: string, regex: boolean, caseSensitive: boolean) =>
-  call('history:search', { viewId: view.info.value?.viewId ?? 0, side, query, regex, caseSensitive });
+  call(HISTORY_SEARCH, { viewId: view.info.value?.viewId ?? 0, side, query, regex, caseSensitive });
 
 /**
  * 1. 処理名: 編集元の行のチェック
@@ -231,11 +346,14 @@ function checkLeft(index: number, checked: boolean): void {
   if (sha) emit('checkCommit', sha, checked);
 }
 
-defineExpose({ reload });
+defineExpose({ reload, closeSelection });
 </script>
 
 <template>
-  <div class="history-compare">
+  <div
+    ref="container"
+    class="history-compare"
+  >
     <div class="compare-toolbar">
       <template v-if="compare">
         <label><input
@@ -269,11 +387,12 @@ defineExpose({ reload });
       @wheel="following = false"
     >
       <HistoryGraph
+        v-if="compare || singleSide === 'left'"
         ref="leftGraph"
+        v-model:scroll-top="leftScroll"
         class="pane"
         :style="leftStyle"
         :view-key="view.info.value.viewId"
-        v-model:scroll-top="leftScroll"
         title="編集元"
         :row-count="view.info.value.left.rowCount"
         :lane-count="view.info.value.left.laneCount"
@@ -290,22 +409,29 @@ defineExpose({ reload });
         :check-header="leftCheckHeader"
         @check="checkLeft"
         @select="(index: number, withCtrl: boolean) => select('left', index, withCtrl)"
-        @close="selection = null"
+        @close="closeSelection"
       />
       <SplitHandle
         v-if="compare"
         orientation="vertical"
         label="編集元と編集後の幅を調整"
+        :value="leftRatio * 100"
+        :min="MIN_RATIO * 100"
+        :max="MAX_RATIO * 100"
         @resize="resizePanes"
+        @drag-start="widthOrigin = leftRatio"
+        @drag="(delta) => resizePanes(delta, widthOrigin)"
+        @reset="leftRatio = DEFAULT_LEFT_RATIO"
       />
       <HistoryGraph
-        v-if="compare"
+        v-if="compare || singleSide === 'right'"
         ref="rightGraph"
+        v-model:scroll-top="rightScroll"
         class="pane"
         :view-key="view.info.value.viewId"
-        v-model:scroll-top="rightScroll"
         :title="rightTitle"
         :row-count="view.info.value.right.rowCount"
+        :commit-count="view.info.value.right.commitCount ?? view.info.value.right.rowCount"
         :lane-count="view.info.value.right.laneCount"
         :row-at="(index: number) => view.rowAt('right', index)"
         :ensure="(start: number, count: number) => view.ensure('right', start, count)"
@@ -317,26 +443,60 @@ defineExpose({ reload });
         :extra="rightExtra"
         :extra-header="rightExtraHeader"
         @select="(index: number, withCtrl: boolean) => select('right', index, withCtrl)"
-        @close="selection = null"
+        @close="closeSelection"
       />
     </div>
     <SplitHandle
-      v-if="view.info.value && selection"
+      v-if="view.info.value && selection && !externalDetails"
       orientation="horizontal"
       label="グラフとコミット詳細の高さを調整"
+      :value="Math.min(detailHeight, (container?.clientHeight ?? DEFAULT_DETAIL_HEIGHT / 0.65) * 0.65)"
+      :min="MIN_DETAIL_HEIGHT"
+      :max="(container?.clientHeight ?? DEFAULT_DETAIL_HEIGHT / 0.65) * 0.65"
       @resize="resizeDetail"
+      @drag-start="heightOrigin = Math.min(detailHeight, (container?.clientHeight ?? 0) * 0.65)"
+      @drag="(delta) => resizeDetail(delta, heightOrigin)"
+      @reset="detailHeight = DEFAULT_DETAIL_HEIGHT"
     />
-    <CommitDetailPanel
-      v-if="view.info.value && selection"
+    <div
+      v-if="view.info.value && selection && !externalDetails"
       class="detail"
-      :style="{ height: `${detailHeight}px` }"
-      :view-id="view.info.value.viewId"
-      :side="selection.side"
-      :index="selection.index"
-      :compare-from="compareFrom"
-      :correspondence-index="correspondenceIndex"
-      @close="selection = null"
-    />
+      :style="{ height: detailHeight + 'px' }"
+    >
+      <CommitDetailPanel
+        class="pane"
+        :style="leftStyle"
+        :title="compare ? '編集元' : ''"
+        :view-id="view.info.value.viewId"
+        side="left"
+        :index="leftIndex"
+        :compare-from="selection.side === 'left' ? compareFrom : null"
+        :correspondence-index="compare && source !== 'plan' ? leftIndex : null"
+      />
+      <SplitHandle
+        v-if="compare"
+        orientation="vertical"
+        label="編集元と編集後の幅を調整"
+        :value="leftRatio * 100"
+        :min="MIN_RATIO * 100"
+        :max="MAX_RATIO * 100"
+        @resize="resizePanes"
+        @drag-start="widthOrigin = leftRatio"
+        @drag="(delta) => resizePanes(delta, widthOrigin)"
+        @reset="leftRatio = DEFAULT_LEFT_RATIO"
+      />
+      <CommitDetailPanel
+        v-if="compare"
+        class="pane"
+        :title="rightTitle"
+        :view-id="view.info.value.viewId"
+        side="right"
+        :index="rightIndex"
+        :compare-from="selection.side === 'right' ? compareFrom : null"
+        :correspondence-index="predictionDropIndex"
+        :predicted="source === 'plan'"
+      />
+    </div>
   </div>
 </template>
 
@@ -345,7 +505,7 @@ defineExpose({ reload });
   display: flex;
   flex-direction: column;
   min-height: 0;
-  height: 100%;
+  flex: 1;
 }
 .compare-toolbar {
   display: flex;
@@ -354,19 +514,25 @@ defineExpose({ reload });
   padding: 4px 0;
   font-size: 12px;
 }
-.compare-panes {
+.compare-panes,
+.detail {
   display: flex;
   gap: 4px;
+  min-width: 0;
+}
+.compare-panes {
   flex: 1;
   min-height: 120px;
-  min-width: 0;
 }
 .pane {
   flex: 1;
   min-width: 0;
+}
+.compare-panes > .pane {
   overflow: hidden;
 }
 .detail {
+  max-height: 65%;
   flex: 0 0 auto;
 }
 .error {

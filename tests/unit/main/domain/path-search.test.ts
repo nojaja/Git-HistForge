@@ -26,11 +26,17 @@ describe('履歴内パスの検索', () => {
     expect(() => createPathQueryMatcher('/root/*')).toThrow(expect.objectContaining({ code: 'INVALID_QUERY' }));
   });
 
+  it('完全一致の検索ではパスの glob 記号と大小文字をそのまま扱う', () => {
+    const query = 'config/[local].txt';
+    const paths = ['config/l.txt', 'config/[LOCAL].txt', query];
+    expect(searchPaths(paths, { query, mode: 'exact', limit: 10 }).paths).toEqual([query]);
+  });
+
   it.each<[number, string[], boolean]>([
     [10, [APP, UTIL], false],
     [1, [APP], true],
   ])('上限 %s 件で切り詰め、総数を返す', (limit, paths, truncated) => {
-    expect(searchPaths(PATHS, 'src/', limit)).toEqual({ paths, total: 2, truncated });
+    expect(searchPaths(PATHS, { query: 'src/', limit })).toEqual({ paths, total: 2, truncated });
   });
 
   it('git log --name-only -z の出力を重複なしで整列したパスにする', () => {

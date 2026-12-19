@@ -1,5 +1,5 @@
 import { readFile, writeFile } from 'node:fs/promises';
-import type { ReplaceRule, RewriteRecipe, SessionFile } from '@shared/types';
+import type { DryRunProgress, ReplaceRule, RewriteRecipe, SessionFile } from '@shared/types';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PlanService } from '../../src/main/services/plan-service';
 import type { OpenedWorkspace } from '../../src/main/services/workspace-service';
@@ -89,6 +89,27 @@ describe('PlanService（docs/specs/rewrite-rules-and-plan.md 第4節）', () => 
     expect(result.blocked).toBe(false);
     expect(result.refMap).toContainEqual({ ref: 'refs/heads/main', from: c[4], to: c[4] });
     expect(result.refMap).toContainEqual({ ref: 'refs/tags/v1', from: c[2], to: c[2] });
+  });
+
+  it('対象コミットの進捗を通知し、停止後に同じレシピで再解析できる', async () => {
+    const input = recipe({ selectedBranches: ['main'] });
+    const abort = new AbortController();
+    const reason = new Error('解析を停止しました');
+    const progress: DryRunProgress[] = [];
+    await expect(
+      service.dryRun(input, {
+        signal: abort.signal,
+        onProgress: (update) => {
+          if (update.phase === 'analyzing' && update.processed === 1) abort.abort(reason);
+        },
+      }),
+    ).rejects.toBe(reason);
+    const result = await service.dryRun(input, { onProgress: (update) => progress.push(update) });
+    expect(result.totals.commits).toBe(5);
+    expect(progress[0]).toEqual({ phase: 'preparing' });
+    expect(progress).toContainEqual({ phase: 'analyzing', processed: 0, total: 5 });
+    expect(progress.at(-2)).toEqual({ phase: 'analyzing', processed: 5, total: 5 });
+    expect(progress.at(-1)).toEqual({ phase: 'summarizing' });
   });
 
   it('付け替え対象外の参照・タグを警告する', async () => {

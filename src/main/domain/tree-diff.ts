@@ -45,22 +45,41 @@ function isFile(entry: TreeEntry | undefined): boolean {
  * @param reader オブジェクト読み出し口
  * @param before 変更前の tree ID（なしは null）
  * @param after 変更後の tree ID（なしは null）
- * @param prefix パスの接頭辞（内部用）
  * @returns 変更されたファイルのパス集合
  */
 export async function diffTreePaths(
   reader: GitObjectReader,
   before: Sha | null,
   after: Sha | null,
-  prefix = '',
 ): Promise<Set<string>> {
   const paths = new Set<string>();
-  if (before === after) return paths;
+  await walkTreeDiff(reader, before, after, (path) => paths.add(path));
+  return paths;
+}
+
+/** ファイル差分の通知先。 */
+type ChangedEntry = (path: string, before: TreeEntry | undefined, after: TreeEntry | undefined) => void;
+
+/**
+ * 同一のサブツリーを飛ばしながら、変更されたファイルを通知する。
+ * @param reader オブジェクト読み出し口
+ * @param before 変更前のツリー
+ * @param after 変更後のツリー
+ * @param onChange ファイル差分の通知先
+ * @param prefix パスの接頭辞
+ */
+export async function walkTreeDiff(
+  reader: GitObjectReader,
+  before: Sha | null,
+  after: Sha | null,
+  onChange: ChangedEntry,
+  prefix = '',
+): Promise<void> {
+  if (before === after) return;
   const [left, right] = await Promise.all([readEntries(reader, before), readEntries(reader, after)]);
   for (const name of new Set([...left.keys(), ...right.keys()])) {
-    await diffEntry(reader, left.get(name), right.get(name), `${prefix}${name}`, paths);
+    await diffEntry(reader, left.get(name), right.get(name), `${prefix}${name}`, onChange);
   }
-  return paths;
 }
 
 /**
@@ -71,19 +90,19 @@ export async function diffTreePaths(
  * @param a 変更前のエントリ（なしは undefined）
  * @param b 変更後のエントリ（なしは undefined）
  * @param path エントリのパス
- * @param paths 変更されたファイルのパス集合（更新される）
+ * @param onChange ファイル差分の通知先
  */
 async function diffEntry(
   reader: GitObjectReader,
   a: TreeEntry | undefined,
   b: TreeEntry | undefined,
   path: string,
-  paths: Set<string>,
+  onChange: ChangedEntry,
 ): Promise<void> {
   if (a?.sha === b?.sha && a?.mode === b?.mode) return;
-  if (isFile(a) || isFile(b)) paths.add(path);
+  if (isFile(a) || isFile(b)) onChange(path, isFile(a) ? a : undefined, isFile(b) ? b : undefined);
   const subtreeA = subtreeOf(a);
   const subtreeB = subtreeOf(b);
   if (subtreeA === null && subtreeB === null) return;
-  for (const child of await diffTreePaths(reader, subtreeA, subtreeB, `${path}/`)) paths.add(child);
+  await walkTreeDiff(reader, subtreeA, subtreeB, onChange, `${path}/`);
 }

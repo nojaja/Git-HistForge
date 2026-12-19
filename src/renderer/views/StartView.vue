@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { inferRepoName } from '@shared/repo-name';
 import { storeToRefs } from 'pinia';
 import { computed, ref, watch } from 'vue';
 import { call } from '../api';
@@ -14,6 +15,11 @@ const { recent, importing, importLog, error } = storeToRefs(session);
 const sourceUri = ref('');
 const parentDir = ref('');
 const workspaceName = ref('');
+watch(sourceUri, (next, previous) => {
+  if (workspaceName.value === '' || workspaceName.value === inferRepoName(previous)) {
+    workspaceName.value = next.trim() ? inferRepoName(next) : '';
+  }
+});
 
 watch(
   () => preferences.ui?.lastParentDir ?? null,
@@ -54,7 +60,7 @@ function pick(title: string): Promise<string | null> {
 
 /**
  * 1. 処理名: ローカルリポジトリの選択
- * 2. 処理概要: 選んだフォルダを取り込み元に設定し、ワークスペース名が空ならフォルダ名を入れる。
+ * 2. 処理概要: 選んだフォルダを取り込み元に設定し。
  * 3. 実装理由: ローカルフォルダを入力し間違えないようにするため。
  * @returns 完了
  */
@@ -62,7 +68,6 @@ async function pickSource(): Promise<void> {
   const path = await pick('取り込むリポジトリ');
   if (!path) return;
   sourceUri.value = path;
-  if (workspaceName.value === '') workspaceName.value = path.split(/[\\/]/).filter(Boolean).pop() ?? '';
 }
 
 /**
@@ -102,6 +107,7 @@ async function startImport(): Promise<void> {
     sourceUri: sourceUri.value.trim(),
     parentDir: parentDir.value,
     workspaceName: workspaceName.value.trim(),
+    repoDirName: workspaceName.value.trim(),
   });
 }
 

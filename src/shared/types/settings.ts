@@ -1,5 +1,7 @@
 /** 外部ツールの設定（userData/external-tools.json、docs/specs/gui-views.md 2.7）。 */
 export interface ExternalToolSettings {
+  /** Git 実行ファイルのパス。省略時は環境変数 PATH 上の git。 */
+  gitExecutable?: string;
   /** 外部エディタのコマンド（`{path}` を対象パスに置き換える）。null は OS 既定のファイラー・アプリで開く。 */
   editorCommand: string | null;
   /** ターミナルの起動コマンド（`{path}` を対象パスに置き換える）。null は OS 既定のターミナル。 */

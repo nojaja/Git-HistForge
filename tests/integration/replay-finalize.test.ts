@@ -103,6 +103,35 @@ describe('リプレイと最終化（docs/specs/replay-and-intervention.md 第5�
     });
   }, 60_000);
 
+  it('完了後も保存済みのレシピから計画とリプレイをやり直せる', async () => {
+    fixture = await createReplayFixture(async (repo) => {
+      await repo.commit({ 'README.md': 'hello\n', [SECRET]: 'remove\n' }, 'initial');
+    });
+    const original = await fixture.source.run(['rev-parse', 'HEAD']);
+    await fixture.saveRecipe({ deleteRules: [DELETE_SECRET] });
+    const recipe = fixture.workspace.store.current.recipe;
+    await fixture.service.start();
+    await fixture.service.finalize();
+    const firstOutput = await fixture.out(['rev-parse', 'HEAD']);
+    const { git } = fixture;
+    const executable = git.executable;
+    try {
+      git.executable = join(fixture.workspace.layout.root, 'missing-git');
+      await expect(fixture.service.resetToPlanning()).rejects.toThrow();
+    } finally {
+      git.executable = executable;
+    }
+    expect(fixture.workspace.store.current.state).toBe('COMPLETED');
+    expect(await fixture.out(['rev-parse', 'HEAD'])).toBe(firstOutput);
+    await fixture.service.resetToPlanning();
+    expect(fixture.workspace.store.current).toMatchObject({ state: 'PLANNING', recipe, result: null, replay: null });
+    expect(await fixture.out(['remote'])).toBe('');
+    expect(await fixture.source.run(['rev-parse', 'HEAD'])).toBe(original);
+    await fixture.service.start();
+    await fixture.service.finalize();
+    expect(fixture.workspace.store.current.state).toBe('COMPLETED');
+  }, 60_000);
+
   it('最終化が失敗した場合は FAILED（finalizing）となり、再実行で完了できる', async () => {
     await buildHistory();
     await fixture.saveRecipe({ deleteRules: [DELETE_SECRET] });

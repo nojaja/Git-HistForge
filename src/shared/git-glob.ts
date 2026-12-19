@@ -1,5 +1,5 @@
-import type { DeleteRule } from '@shared/types';
 import picomatch from 'picomatch';
+import type { DeleteRule } from './types';
 
 /** パスパターンの検証エラー種別。 */
 export type PathPatternError = 'EMPTY' | 'ABSOLUTE' | 'BACKSLASH' | 'DOT_SEGMENT' | 'INVALID_GLOB';

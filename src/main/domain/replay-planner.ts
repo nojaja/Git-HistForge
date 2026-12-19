@@ -58,6 +58,8 @@ export interface PlanInput {
   merger?: TreeMerger | undefined;
   /** パス衝突で停止する（リプレイ時）。Dry-Run では先頭の候補を採用して続ける。 */
   pauseOnCollision?: boolean | undefined;
+  /** 解析を終えた元コミット数を通知し、停止を受け付ける。 */
+  onStep?: ((processed: number) => Promise<void>) | undefined;
 }
 
 /** 手動差分の合成1回分（docs/domain.md 3.4）。 */
@@ -116,8 +118,9 @@ interface CommitState {
   parsed: ParsedCommit;
   newTree: Sha;
   affected: Affected;
-  /** 元パス → パス置換・本文置換のヒット件数。 */
-  hitsByPath: Map<string, HitCounts>;
+  deletedByPath: Map<string, Sha | null>;
+  /** 元パス → 文字列置換がヒットしたファイル。 */
+  replacedByPath: Map<string, TransformedFile>;
   collisions: PathCollision[];
   files: TransformedFile[];
 }
@@ -146,21 +149,60 @@ function affectedPaths(tree: TreeTransformResult): Affected {
 }
 
 /**
- * 1. 処理名: ファイルごとのヒット件数の抽出
- * 2. 処理概要: パス置換・本文置換でヒットしたファイルの元パスとヒット件数を取り出す。
- * 3. 実装理由: 自身の差分に含まれるファイルのヒットだけをルール別に集計するため。
+ * 元パスから、文字列置換でヒットしたファイルを引けるようにする。
  * @param tree ツリー変換結果
- * @returns 元パス → ヒット件数
+ * @returns 元パス → ファイル
  */
-function hitsByPath(tree: TreeTransformResult): Map<string, HitCounts> {
-  const result = new Map<string, HitCounts>();
+function replacedByPath(tree: TreeTransformResult): Map<string, TransformedFile> {
+  const result = new Map<string, TransformedFile>();
   for (const file of tree.files) {
-    const hits: HitCounts = {};
-    addHits(hits, file.pathHits);
-    addHits(hits, file.contentHits);
-    if (Object.keys(hits).length > 0) result.set(file.origPath, hits);
+    if (Object.keys(file.pathHits).length || Object.keys(file.contentHits).length) result.set(file.origPath, file);
   }
   return result;
+}
+
+/**
+ * ヒットしたルールを定義順の番号に変換する。
+ * @param hits ルールごとのヒット件数
+ * @param numbers ルールIDから定義番号への対応
+ * @returns 定義番号の昇順
+ */
+function hitNumbers(hits: HitCounts, numbers: ReadonlyMap<string, number>): number[] {
+  return Object.keys(hits)
+    .flatMap((id) => numbers.get(id) ?? [])
+    .sort((a, b) => a - b);
+}
+
+/**
+ * 自身の差分に含まれるパスの変更種別と、文字列置換の前後を記録する。
+ * @param path 元のパス
+ * @param affected ルールの影響を受けたパス
+ * @param replaced 文字列置換がヒットしたファイル
+ * @param numbers ルールIDから定義番号への対応
+ * @param deletedBlob 削除ルールがヒットした元オブジェクト
+ * @returns 変更の記録
+ */
+function fileTouch(
+  path: string,
+  affected: Affected,
+  replaced: TransformedFile | undefined,
+  numbers: ReadonlyMap<string, number>,
+  deletedBlob: Sha | null | undefined,
+): ChangedFile {
+  const kinds = KINDS.filter((kind) => affected[kind].has(path));
+  const change = { path, kinds, ...(deletedBlob === undefined ? {} : { deletedBlob }) };
+  if (!replaced) return change;
+  return {
+    ...change,
+    replacement: {
+      oldPath: path,
+      path: replaced.path,
+      oldBlob: replaced.origSha,
+      newBlob: replaced.sha,
+      pathRuleNumbers: hitNumbers(replaced.pathHits, numbers),
+      contentRuleNumbers: hitNumbers(replaced.contentHits, numbers),
+    },
+  };
 }
 
 /**
@@ -244,6 +286,7 @@ export class ReplayPlanner {
   private readonly transformer: TreeTransformer;
   private readonly messageRules: CompiledReplaceRule[];
   private readonly personRules: CompiledReplaceRule[];
+  private readonly ruleNumbers: ReadonlyMap<string, number>;
   private readonly prefixIndex: ShaPrefixIndex;
   private readonly isAncestor: AncestorCheck;
   private readonly parentsOf = new Map<Sha, Sha[]>();
@@ -261,6 +304,7 @@ export class ReplayPlanner {
    */
   constructor(private readonly input: PlanInput) {
     const { recipe } = input;
+    this.ruleNumbers = new Map(recipe.replaceRules.map((rule, index) => [rule.id, index + 1]));
     const compiled = compileReplaceRules(recipe.replaceRules).compiled;
     this.transformer = new TreeTransformer(input.reader, {
       compiled,
@@ -285,7 +329,11 @@ export class ReplayPlanner {
    * @returns リプレイ計画
    */
   async run(): Promise<ReplayPlan> {
-    for (const sha of this.input.order) await this.step(sha);
+    let processed = 0;
+    for (const sha of this.input.order) {
+      await this.step(sha);
+      if (this.input.onStep) await this.input.onStep(++processed);
+    }
     const commits = this.input.order.map((sha) => this.entry(sha));
     return {
       commits,
@@ -376,7 +424,8 @@ export class ReplayPlanner {
       parsed,
       newTree: tree.treeSha,
       affected: affectedPaths(tree),
-      hitsByPath: hitsByPath(tree),
+      deletedByPath: new Map(tree.deleted.map((file) => [file.path, file.mode === '160000' ? null : file.sha])),
+      replacedByPath: replacedByPath(tree),
       collisions: tree.collisions,
       files: tree.files,
     };
@@ -400,9 +449,16 @@ export class ReplayPlanner {
     const changedFiles: ChangedFile[] = [];
     const hits: HitCounts = {};
     for (const path of [...diff].sort()) {
-      const kinds = KINDS.filter((kind) => affected[kind].has(path));
-      if (kinds.length > 0) changedFiles.push({ path, kinds });
-      addHits(hits, state.hitsByPath.get(path) ?? {});
+      const replaced = state.replacedByPath.get(path);
+      const deletedBlob = state.deletedByPath.has(path)
+        ? state.deletedByPath.get(path)
+        : parent?.deletedByPath.get(path);
+      const file = fileTouch(path, affected, replaced, this.ruleNumbers, deletedBlob);
+      if (file.kinds.length > 0) changedFiles.push(file);
+      if (replaced) {
+        addHits(hits, replaced.pathHits);
+        addHits(hits, replaced.contentHits);
+      }
     }
     return { changedFiles, hits };
   }
@@ -632,7 +688,7 @@ export class ReplayPlanner {
   private recordDropped(
     sha: Sha,
     mapping: ParentMapping,
-    base: Pick<PlannedCommit, 'changes' | 'direct' | 'changedFiles'>,
+    base: Pick<PlannedCommit, 'changes' | 'direct' | 'changedFiles' | 'replacementRuleNumbers'>,
   ): void {
     const target = mapping.parents[0] ?? null;
     const targetEntry = target === null ? null : this.entry(target);
@@ -668,8 +724,9 @@ export class ReplayPlanner {
     const context = this.parentContext(parsed.parents, mapping);
     const parentsSame = this.parentsUnchanged(parsed.parents, mapping);
     const direct = metadata.directlyChanged || override !== undefined;
+    addHits(touch.hits, metadata.hits);
     const base = this.changeSummary(touch, metadata.changed, !parentsSame, mapping.trimmed, direct);
-    this.collector.addCommitHits({ ...touch.hits, ...metadata.hits });
+    this.collector.addCommitHits(touch.hits);
     const drop = shouldDrop({
       keep: this.input.recipe.emptyCommitPolicy === 'keep',
       parentCount: mapping.parents.length,
@@ -715,7 +772,7 @@ export class ReplayPlanner {
     parents: boolean,
     trimmed: boolean,
     directMetadata: boolean,
-  ): Pick<PlannedCommit, 'changes' | 'direct' | 'changedFiles'> {
+  ): Pick<PlannedCommit, 'changes' | 'direct' | 'changedFiles' | 'replacementRuleNumbers'> {
     const has = (kind: ChangedFileKind): boolean => touch.changedFiles.some((file) => file.kinds.includes(kind));
     const changes = {
       deletions: has('deleted'),
@@ -725,10 +782,12 @@ export class ReplayPlanner {
       parents,
       degenerateParentsTrimmed: trimmed,
     };
+    const replacementRuleNumbers = hitNumbers(touch.hits, this.ruleNumbers);
     return {
       changes,
       direct: changes.deletions || changes.paths || changes.content || directMetadata,
       changedFiles: touch.changedFiles,
+      ...(replacementRuleNumbers.length > 0 ? { replacementRuleNumbers } : {}),
     };
   }
 

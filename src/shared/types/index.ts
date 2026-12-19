@@ -5,6 +5,7 @@ export type * from './environment';
 export type * from './execution-log';
 export { EXECUTION_LOG_RECORD_VERSION } from './execution-log';
 export type * from './history';
+export { REPLACEMENT_BADGE_LABEL } from './history';
 export type * from './plan';
 export type * from './recipe';
 export type * from './session';

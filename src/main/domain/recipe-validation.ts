@@ -1,6 +1,6 @@
+import { type PathPatternError, validateDeleteRule } from '@shared/git-glob';
 import type { CommitMetadataOverride, RewriteRecipe, Sha } from '@shared/types';
 import { collectReachable, type DagCommit } from './dag';
-import { type PathPatternError, validateDeleteRule } from './glob';
 import { type ReplaceRuleErrorCode, validateReplaceRule } from './replace';
 import { type SquashErrorCode, type SquashValidation, validateSquashes } from './squash';
 

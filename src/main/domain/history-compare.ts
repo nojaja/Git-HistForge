@@ -7,8 +7,15 @@ import { type GraphLayout, layoutGraph } from './graph-layout';
  * 3. 実装理由: 予測（Dry-Run）とリプレイ結果（commit-map）を同じ規則で行揃えするため（docs/domain.md 6.3）。
  */
 export type EditedCell =
-  | { kind: 'commit'; id: string; sha: Sha; parents: readonly string[]; badges: ChangeBadge[] }
-  | { kind: 'squashed' | 'dropped'; target: string | null }
+  | {
+      kind: 'commit';
+      id: string;
+      sha: Sha;
+      parents: readonly string[];
+      badges: ChangeBadge[];
+      replacementRuleNumbers?: number[];
+    }
+  | { kind: 'squashed' | 'dropped'; target: string | null; badges?: ChangeBadge[]; replacementRuleNumbers?: number[] }
   | { kind: 'pending' };
 
 /** 元コミット（トポロジカル順、親が先）。 */
@@ -34,6 +41,7 @@ export interface CompareRow {
   origSha: Sha;
   placeholder: RowPlaceholder | null;
   badges: ChangeBadge[];
+  replacementRuleNumbers?: number[];
   refs: string[];
   counterpart: number | null;
 }
@@ -103,31 +111,61 @@ function badgesOf(changes: CommitMapRecord['changes'], extra: BadgeExtras): Chan
  * 2. 処理概要: Dry-Run の計画済みコミットを、元コミット SHA をレイアウト ID とする編集後の内容へ変換する。
  * 3. 実装理由: 予測の新しい親は対応先の元コミットで表されるため、元コミット SHA を ID にそろえて行揃えするため。
  * @param commits 計画済みコミット
+ * @param edited 個別編集を指定した元コミットの SHA
  * @returns 元コミット → 編集後の内容
  */
-export function cellsFromPlan(commits: readonly PlannedCommit[]): Map<Sha, EditedCell> {
-  const cells = new Map<Sha, EditedCell>();
-  for (const commit of commits) {
-    if (commit.outcome === 'squashed_into_next' || commit.outcome === 'dropped_empty') {
-      cells.set(commit.origSha, {
-        kind: commit.outcome === 'dropped_empty' ? 'dropped' : 'squashed',
-        target: commit.mapsTo,
-      });
-      continue;
-    }
-    cells.set(commit.origSha, {
-      kind: 'commit',
-      id: commit.origSha,
-      sha: commit.newSha ?? commit.origSha,
-      parents: commit.newParents,
-      badges: badgesOf(commit.changes, {
-        squash: commit.outcome === 'squash_result',
-        nonMerge: commit.becameNonMerge,
-        manual: false,
-      }),
-    });
-  }
+export function cellsFromPlan(commits: readonly PlannedCommit[], edited: readonly Sha[] = []): Map<Sha, EditedCell> {
+  const cells = new Map(commits.map((commit) => [commit.origSha, planCell(commit)]));
+  for (const sha of edited) markEdited(cells, sha);
   return cells;
+}
+
+/**
+ * 計画済みコミットから、予測側のコミットまたは空欄行を作る。
+ * @param commit 計画済みコミット
+ * @returns 予測側の行に表示する内容
+ */
+function planCell(commit: PlannedCommit): EditedCell {
+  const { replacementRuleNumbers } = commit;
+  const replacements = replacementRuleNumbers?.length ? { replacementRuleNumbers } : {};
+  if (commit.outcome === 'squashed_into_next') return { kind: 'squashed', target: commit.mapsTo };
+  if (commit.outcome === 'dropped_empty') {
+    return {
+      kind: 'dropped',
+      target: commit.mapsTo,
+      badges: [
+        ...(replacementRuleNumbers?.length ? ['replacement' as const] : []),
+        ...(commit.changes.deletions ? ['deletions' as const] : []),
+        'dropped',
+      ],
+      ...replacements,
+    };
+  }
+  const badges = badgesOf(commit.changes, {
+    squash: commit.outcome === 'squash_result',
+    nonMerge: commit.becameNonMerge,
+    manual: false,
+  });
+  if (replacementRuleNumbers?.length) badges.unshift('replacement');
+  return {
+    kind: 'commit',
+    id: commit.origSha,
+    sha: commit.newSha ?? commit.origSha,
+    parents: commit.newParents,
+    badges,
+    ...replacements,
+  };
+}
+
+/**
+ * 個別編集のバッジを予測コミットに追加する。統合元の編集は統合後の行に付ける。
+ * @param cells 元コミットから編集後の行への対応
+ * @param sha 個別編集した元コミット
+ */
+function markEdited(cells: ReadonlyMap<Sha, EditedCell>, sha: Sha): void {
+  const cell = cells.get(sha);
+  const result = cell?.kind === 'squashed' && cell.target ? cells.get(cell.target) : cell;
+  if (result?.kind === 'commit' && !result.badges.includes('edited')) result.badges.push('edited');
 }
 
 /**
@@ -159,6 +197,21 @@ function recordCommitCell(
 }
 
 /**
+ * コミットを生成しなかった確定記録の対応先と削除バッジを求める。
+ * @param record 確定記録
+ * @param producerOf 出力コミットから、それを生成した元コミットへの対応
+ * @returns 編集後グラフのプレースホルダー
+ */
+function recordPlaceholder(record: CommitMapRecord, producerOf: ReadonlyMap<Sha, Sha>): EditedCell {
+  const target = producerOf.get(record.newSha ?? '') ?? null;
+  if (record.outcome === 'squashed_into_next') return { kind: 'squashed', target };
+  if (record.outcome === 'dropped_empty' && record.changes.deletions) {
+    return { kind: 'dropped', target, badges: ['deletions', 'dropped'] };
+  }
+  return { kind: 'dropped', target };
+}
+
+/**
  * 1. 処理名: リプレイ結果からの編集後の内容
  * 2. 処理概要: commit-map の確定記録を、元コミット SHA をレイアウト ID とする編集後の内容へ変換する（表示 SHA は新コミット）。
  *    統合・ドロップの対応先は、記録の新 SHA を作った元コミットとする。
@@ -178,10 +231,7 @@ export function cellsFromRecords(
   const cells = new Map<Sha, EditedCell>();
   for (const record of records) {
     if (!PRODUCING.has(record.outcome) || record.newSha === null) {
-      cells.set(record.origSha, {
-        kind: record.outcome === 'squashed_into_next' ? 'squashed' : 'dropped',
-        target: producerOf.get(record.newSha ?? '') ?? null,
-      });
+      cells.set(record.origSha, recordPlaceholder(record, producerOf));
       continue;
     }
     cells.set(record.origSha, recordCommitCell(record, record.newSha, originalParents));
@@ -269,7 +319,10 @@ export function buildCompareModel(input: CompareInput): CompareModel {
     sha: cell.kind === 'commit' ? cell.sha : null,
     origSha: leftShas[index] as Sha,
     placeholder: cell.kind === 'commit' ? null : PLACEHOLDER[cell.kind],
-    badges: cell.kind === 'commit' ? cell.badges : cell.kind === 'dropped' ? ['dropped'] : [],
+    badges: cell.kind === 'pending' ? [] : (cell.badges ?? (cell.kind === 'dropped' ? ['dropped'] : [])),
+    ...(cell.kind !== 'pending' && cell.replacementRuleNumbers
+      ? { replacementRuleNumbers: cell.replacementRuleNumbers }
+      : {}),
     refs: rightRefs.get(index) ?? [],
     counterpart: cell.kind === 'commit' ? index : null,
   }));

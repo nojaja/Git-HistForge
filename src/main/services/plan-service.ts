@@ -1,4 +1,6 @@
+import { setImmediate as yieldToEvents } from 'node:timers/promises';
 import type {
+  DryRunProgress,
   DryRunResult,
   DryRunTotals,
   PathSearchRequest,
@@ -10,6 +12,7 @@ import type {
   Sha,
 } from '@shared/types';
 import { type DagCommit, topologicalSort } from '../domain/dag';
+import type { GitObject, ObjectSink } from '../domain/git-object';
 import { parseNameOnlyOutput, searchPaths } from '../domain/path-search';
 import { type RecipeError, type RecipeValidation, validateRecipe } from '../domain/recipe-validation';
 import { planReplay, type ReplayPlan, selectVerificationTargets } from '../domain/replay-planner';
@@ -58,6 +61,12 @@ export interface RepositoryInfo {
   dag: Map<Sha, DagCommit>;
   refs: RefsSnapshot;
   refsByCommit: Map<Sha, string[]>;
+}
+
+/** ドライランの停止と進捗通知。 */
+export interface DryRunOptions {
+  signal?: AbortSignal;
+  onProgress?: (progress: DryRunProgress) => void;
 }
 
 const HEADS = 'refs/heads/';
@@ -131,11 +140,35 @@ function countTotals(commits: readonly PlannedCommit[]): DryRunTotals {
 }
 
 /**
+ * 1. 処理名: コミット解析の進捗通知
+ * 2. 処理概要: 最初と最後のコミット、および100msごとに処理件数を通知する。
+ * 3. 実装理由: 高速に連続する処理でも IPC を詰まらせず、途中停止を受け付けるため。
+ * @param total 対象コミット数
+ * @param options ドライランの進捗通知と停止要求
+ * @returns コミットごとの処理
+ */
+function reportCommitProgress(total: number, options: DryRunOptions): (processed: number) => Promise<void> {
+  const { signal, onProgress } = options;
+  let lastReport = performance.now();
+  return async (processed) => {
+    signal?.throwIfAborted();
+    const now = performance.now();
+    if (processed === 1 || processed === total || now - lastReport >= 100) {
+      lastReport = now;
+      onProgress?.({ phase: 'analyzing', processed, total });
+      await yieldToEvents();
+      signal?.throwIfAborted();
+    }
+  };
+}
+
+/**
  * 1. 処理名: 計画サービス
  * 2. 処理概要: ソースミラーの DAG・参照を読み、編集レシピの検証・保存と Dry-Run（影響範囲・警告・参照移動の予測）を行う。
  * 3. 実装理由: リプレイ開始前に結果を予測し、不正なレシピでの開始を防ぐため（docs/specs/rewrite-rules-and-plan.md）。
  */
 export class PlanService {
+  private readonly predictedObjects = new WeakMap<DryRunResult, Map<Sha, GitObject>>();
   private repository: Promise<RepositoryInfo> | null = null;
   private historyPaths: Promise<string[]> | null = null;
 
@@ -163,6 +196,28 @@ export class PlanService {
   }
 
   /**
+   * 1. 処理名: ドライラン用のリポジトリ情報取得
+   * 2. 処理概要: 共有する履歴の読み込みを待つ。停止された場合はドライランの待機だけを解除する。
+   * 3. 実装理由: 履歴グラフやレシピ検証と共有する読み込みを停止しないため。
+   * @param signal 停止要求
+   * @returns リポジトリ情報
+   */
+  private async waitForRepository(signal?: AbortSignal): Promise<RepositoryInfo> {
+    signal?.throwIfAborted();
+    if (!signal) return this.loadRepository();
+    let onAbort: (() => void) | undefined;
+    const interrupted = new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(signal.reason);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    try {
+      return await Promise.race([this.loadRepository(), interrupted]);
+    } finally {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  /**
    * 1. 処理名: ミラーのリポジトリ情報
    * 2. 処理概要: ソースミラーの DAG・参照スナップショット・コミット別の参照名を返す（初回のみ読み込む）。
    * 3. 実装理由: 履歴グラフの表示に、計画と同じ DAG・参照を使うため。
@@ -186,7 +241,7 @@ export class PlanService {
     pending.catch(() => {
       if (this.historyPaths === pending) this.historyPaths = null;
     });
-    return searchPaths(await pending, request.query, request.limit);
+    return searchPaths(await pending, request);
   }
 
   /**
@@ -269,20 +324,40 @@ export class PlanService {
    *    ミラーは読み取るだけで、出力リポジトリ・ワークスペースのファイルは変更しない。
    * 3. 実装理由: リプレイ前に影響範囲と警告を確認できるようにするため（docs/specs/rewrite-rules-and-plan.md 第3節）。
    * @param recipe 編集レシピ（省略時は保存済みのレシピ）
+   * @param options 停止要求と進捗通知
    * @returns Dry-Run 結果
    */
-  async dryRun(recipe: RewriteRecipe = this.deps.workspace.store.current.recipe): Promise<DryRunResult> {
+  async dryRun(
+    recipe: RewriteRecipe = this.deps.workspace.store.current.recipe,
+    options?: DryRunOptions,
+  ): Promise<DryRunResult> {
+    const signal = options?.signal;
+    options?.onProgress?.({ phase: 'preparing' });
+    const repository = await this.waitForRepository(signal);
+    signal?.throwIfAborted();
     const validation = await this.validate(recipe);
     if (validation.errors.length > 0) {
       throw new PlanError('INVALID_RECIPE', 'レシピにエラーがあります', validation.errors);
     }
-    const repository = await this.loadRepository();
     const tips = recipe.selectedBranches.map((branch) => repository.refs.heads[branch] as Sha);
     const order = topologicalSort(repository.dag, tips);
-    const plan = await this.runPlan(order, recipe, validation);
+    const objects = new Map<Sha, GitObject>();
+    options?.onProgress?.({ phase: 'analyzing', processed: 0, total: order.length });
+    const plan = await this.runPlan(
+      order,
+      recipe,
+      validation,
+      {
+        add: (type, sha, content) => objects.set(sha, { type, content }),
+      },
+      options,
+    );
+    options?.onProgress?.({ phase: 'summarizing' });
+    if (options) await yieldToEvents();
+    signal?.throwIfAborted();
     const refs = this.predictRefs(recipe, repository.refs, validation.included, plan);
     const warnings = [...plan.warnings, ...validation.squash.warnings.map(squashWarning), ...refs.warnings];
-    return {
+    const result: DryRunResult = {
       recipeRevision: recipe.revision,
       totals: countTotals(plan.commits),
       commits: plan.commits,
@@ -293,6 +368,18 @@ export class PlanService {
       verificationTargets: selectVerificationTargets(plan, this.deps.workspace.store.current.verification),
       blocked: warnings.some((warning) => warning.severity === 'error'),
     };
+    this.predictedObjects.set(result, objects);
+    return result;
+  }
+
+  /**
+   * 予測で生成したオブジェクトをメモリから取得する。元からあるものは呼び出し側でミラーを読む。
+   * @param result 対応する Dry-Run の結果
+   * @param sha オブジェクト ID
+   * @returns 予測オブジェクト
+   */
+  predictedObject(result: DryRunResult, sha: Sha): GitObject | undefined {
+    return this.predictedObjects.get(result)?.get(sha);
   }
 
   /**
@@ -302,14 +389,30 @@ export class PlanService {
    * @param order 対象コミット（トポロジカル順）
    * @param recipe 編集レシピ
    * @param validation レシピの検証結果
+   * @param sink 予測オブジェクトの保存先
+   * @param options 停止要求と進捗通知
    * @returns リプレイ計画
    */
-  private async runPlan(order: Sha[], recipe: RewriteRecipe, validation: RecipeValidation): Promise<ReplayPlan> {
-    const reader = CatFileBatch.start(this.deps.git, this.deps.workspace.layout.sourceMirror);
+  private async runPlan(
+    order: Sha[],
+    recipe: RewriteRecipe,
+    validation: RecipeValidation,
+    sink: ObjectSink,
+    options?: DryRunOptions,
+  ): Promise<ReplayPlan> {
+    const signal = options?.signal;
+    signal?.throwIfAborted();
+    const reader = CatFileBatch.start(this.deps.git, this.deps.workspace.layout.sourceMirror, signal);
+    const onStep = options && reportCommitProgress(order.length, options);
     try {
-      return await planReplay({ reader, order, recipe, squashGroups: validation.squash.groups });
-    } finally {
-      await reader.close();
+      try {
+        return await planReplay({ reader, order, recipe, squashGroups: validation.squash.groups, sink, onStep });
+      } finally {
+        await reader.close();
+      }
+    } catch (error) {
+      signal?.throwIfAborted();
+      throw error;
     }
   }
 

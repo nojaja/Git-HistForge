@@ -154,7 +154,7 @@ type SessionState = 'INITIALIZING' | 'PLANNING' | 'REPLAYING' | 'VERIFYING'
 
 - `app.getPath('userData')/recent-workspaces.json`: 最近開いたワークスペースの絶対パス・最終状態・進捗・最終オープン時刻の一覧（最大20件）。認証情報や編集レシピは保存しない。ファイルが破損している場合は自動で初期化せず、エラーとして通知する。
 - `app.getPath('userData')/ui-preferences.json`: 履歴グラフの列の表示有無・列幅・タグの表示有無、履歴比較の表示モード（行揃え / 独立）などの表示設定。ワークスペースには依存しない。
-- `app.getPath('userData')/external-tools.json`: 外部エディタとターミナルのコマンド（`{path}` を対象パスに置き換える。未設定時はエディタは OS 既定のファイラー・アプリ、ターミナルは OS ごとの既定の候補で開く）。差分ツールは git の `diff.tool` 設定に従うため保存しない（`docs/specs/gui-views.md` 2.7）。
+- `app.getPath('userData')/external-tools.json`: Git 実行ファイル（未設定なら PATH 上の git）、外部エディタとターミナルのコマンド（`{path}` を対象パスに置き換える。未設定時はエディタは OS 既定のファイラー・アプリ、ターミナルは OS ごとの既定の候補で開く）。差分ツールは git の `diff.tool` 設定に従うため保存しない（`docs/specs/gui-views.md` 2.7）。
 - `app.getPath('userData')/mcp-settings.json`: MCP サーバーの有効／無効、待ち受けポート、アクセストークン（本アプリのローカル API 専用。Git の認証情報ではない）。
 
 ## 4. レイヤー責務
@@ -233,7 +233,7 @@ git-histforge/
 - **差分取得**:
   - 同一リポジトリ内の比較（コミット詳細・2コミット比較）: 変更ファイル一覧は `git diff-tree -r -z -M --raw` と `--numstat` を突き合わせて生成する。本文差分はリポジトリをまたぐ比較と同じく、両 blob を常駐 `git cat-file --batch` で読み出して Main プロセスで unified diff を生成する（差分の生成方法を1つにまとめるため）。
   - 編集元と編集後の対応比較（リポジトリをまたぐ比較）: 完了後は旧オブジェクトが出力リポジトリから除去されている（`docs/domain.md` 3.5節）ため、元側はソースミラー、新側は出力リポジトリから `git ls-tree -r -z` で一覧を取得してパス・モード・blob ID を突き合わせる。本文差分は両 blob を `git cat-file` で読み出して Main プロセスで unified diff を生成する（pure JS の差分ライブラリ `diff`（BSD-3-Clause）を使用し、ネイティブ依存を持ち込まない）。**旧オブジェクトを出力リポジトリへ再取り込みしてはならない。**
-  - 巨大ファイル（既定 1 MiB 超）・バイナリは本文差分を返さず、サイズと blob ID の変化のみ返す。
+  - GUI では変更前後の本文を IPC で読み込み、Monaco の読み取り専用差分ビューで表示する。MCP では unified diff を返す。巨大ファイル（既定 1 MiB 超）・バイナリには、どちらもサイズと blob ID の変化のみ返す。
 - **外部ツール連携**: 「外部ツールで開く」は `ExternalLauncher` 経由で `git difftool --no-prompt` または外部エディタを起動する。同一リポジトリ内の比較は2つのコミットを指定して開き、対応比較（リポジトリをまたぐ比較）は両 blob を OS の一時ディレクトリへ書き出して `git difftool --no-index` で開く。一時ファイルはアプリ終了時に削除する。git に `diff.tool`（未設定なら `merge.tool`）がなければ起動せず `DIFFTOOL_NOT_CONFIGURED` を返す（`docs/specs/gui-views.md` 2.7）。
 - **既存ツールのコードの扱い**: 類似ツールのソースコード・スタイルシートは流用せず、振る舞いの分析に基づいて独自に実装する（[ADR 0004](adr/0004-history-graph-rendering.md)）。
 

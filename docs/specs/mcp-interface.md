@@ -103,7 +103,7 @@
 | `replay_retry_verification` | `files?`, `edit?` | `PAUSED_VERIFY_FAILED` で、手動修正を反映して再コミット・再検証する。`files` で取り込むファイルを限定でき（省略時はすべて）、`edit` でメッセージ・日時などのメタデータを同時に編集できる。取り込まなかった変更は破棄される |
 | `replay_rerun_verification` | なし | `PAUSED_VERIFY_FAILED` で、コミットを作り直さず作業ツリーを当該断面へ戻して検証だけを再実行する |
 | `replay_recover_head` | なし | 一時停止中に HEAD が当該コミットからずれた場合（`HEAD_MISMATCH`）、当該コミット断面へ戻す |
-| `replay_reset_to_planning` | `confirm` | `ABORTED` / `FAILED` から出力リポジトリを作り直して `PLANNING` へ戻す（`confirm: true` 必須） |
+| `replay_reset_to_planning` | `confirm` | `ABORTED` / `FAILED` / `COMPLETED` から出力リポジトリを作り直して `PLANNING` へ戻す（`confirm: true` 必須） |
 | `replay_skip_verification` | `confirm` | 検証を飛ばして続行する（明示操作のため `confirm: true` 必須） |
 | `replay_abort` | `confirm` | セッションを中止して `ABORTED` へ遷移する（`confirm: true` 必須）。実行中に呼んだ場合は、GUI と同様に実行中タスクを終了して `PAUSED_USER` を経由する |
 | `pause_get_details` | なし | 一時停止中の詳細: 停止理由、対象コミット、作業ツリーの絶対パス、コンフリクトファイル・変更ファイル一覧、失敗タスクの最後の実行の出力（末尾 100 行） |

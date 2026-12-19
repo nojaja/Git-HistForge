@@ -240,11 +240,17 @@ describe('リプレイ計画: メタデータ・署名・旧ハッシュ参照',
 describe('リプレイ計画: 置換のヒットと警告', () => {
   it('置換がヒットしたコミット・ファイル・ルールごとの件数を集計する', async () => {
     const r = new MemoryRepo();
-    const a = r.commit({ files: { 'src/a.ts': 'acme acme' } });
-    const b = r.commit({ files: { 'src/a.ts': 'acme acme', 'src/b.ts': 'acme' }, parents: [a] });
+    const fileA = 'src/a.ts';
+    const fileB = 'src/b.ts';
+    const a = r.commit({ files: { [fileA]: 'acme acme' } });
+    const b = r.commit({ files: { [fileA]: 'acme acme', [fileB]: 'acme' }, parents: [a] });
     const result = await plan(r, [a, b], { replaceRules: [rule('c', 'acme', 'nova', { fileContent: true })] });
-    expect(result.byOrig.get(a)?.changedFiles).toEqual([{ path: 'src/a.ts', kinds: ['content'] }]);
-    expect(result.byOrig.get(b)?.changedFiles).toEqual([{ path: 'src/b.ts', kinds: ['content'] }]);
+    for (const [sha, path] of [[a, fileA], [b, fileB]] as const) {
+      expect(result.byOrig.get(sha)).toMatchObject({
+        replacementRuleNumbers: [1],
+        changedFiles: [{ path, kinds: ['content'], replacement: { oldPath: path, path, contentRuleNumbers: [1] } }],
+      });
+    }
     expect(result.ruleHits).toEqual({ c: { commits: 2, occurrences: 3 } });
   });
 

@@ -5,6 +5,7 @@ import { usePlanStore } from '../../stores/plan';
 import PathSearchPanel from './PathSearchPanel.vue';
 
 const plan = usePlanStore();
+const props = defineProps<{ searchPath?: string | undefined }>();
 const rules = computed(() => plan.draft?.deleteRules ?? []);
 
 /**
@@ -119,6 +120,7 @@ const issuesFor = (id: string) => plan.issues.filter((issue) => issue.target ===
     </button>
     <PathSearchPanel
       :rules="rules"
+      :search-path="props.searchPath"
       @add="add"
     />
     <fieldset>

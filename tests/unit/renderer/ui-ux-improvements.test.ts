@@ -91,7 +91,15 @@ describe('UI/UX 改善仕様（docs/specs/gui-views.md）', () => {
     expect(wrapper.find('[data-testid="non-destructive-notice"]').exists()).toBe(true);
     expect((wrapper.get('[data-testid="parent-dir"]').element as HTMLInputElement).value).toBe('C:\\workspaces');
 
-    await wrapper.get('[data-testid="workspace-name"]').setValue('my-repo');
+    const source = wrapper.get('[data-testid="source-uri"]');
+    const name = wrapper.get<HTMLInputElement>('[data-testid="workspace-name"]');
+    await source.setValue('https://example.com/team/first.git');
+    expect(name.element.value).toBe('first');
+    await source.setValue('git@example.com:team/second.git');
+    expect(name.element.value).toBe('second');
+    await name.setValue('my-repo');
+    await source.setValue('C:\\repos\\third');
+    expect(name.element.value).toBe('my-repo');
     expect(wrapper.get('[data-testid="workspace-path-preview"]').text()).toContain('my-repo');
 
     const discardBtn = wrapper.find('[data-testid="discard-workspace"]');

@@ -25,7 +25,8 @@ export function useHistoryView(): HistoryViewHandle {
   const info = ref<HistoryViewInfo | null>(null);
   const error = ref<string | null>(null);
   const rows = reactive({ left: new Map<number, HistoryRow>(), right: new Map<number, HistoryRow>() });
-  const pending = new Set<string>();
+  const pending = new Map<string, Promise<void>>();
+  let openRequest = 0;
 
   /**
    * 1. 処理名: ビューを開く
@@ -35,15 +36,24 @@ export function useHistoryView(): HistoryViewHandle {
    * @returns 完了
    */
   async function open(request: OpenHistoryRequest): Promise<void> {
+    const requestId = ++openRequest;
     try {
       const next = await call('history:open', clone(request));
+      if (requestId !== openRequest) return;
+      error.value = next.predictionError;
+      if (
+        next.predictionError &&
+        info.value?.source === next.source &&
+        info.value.mode === next.mode &&
+        !info.value.predictionError
+      )
+        return;
       rows.left.clear();
       rows.right.clear();
       pending.clear();
       info.value = next;
-      error.value = next.predictionError;
     } catch (caught) {
-      error.value = errorMessage(caught);
+      if (requestId === openRequest) error.value = errorMessage(caught);
     }
   }
 
@@ -77,22 +87,34 @@ export function useHistoryView(): HistoryViewHandle {
     const tasks: Promise<void>[] = [];
     for (let chunk = first; chunk <= last; chunk++) {
       const key = `${view.viewId}:${side}:${chunk}`;
-      if (pending.has(key) || rows[side].has(chunk * ROW_CHUNK)) continue;
-      pending.add(key);
-      tasks.push(
-        call('history:rows', { viewId: view.viewId, side, start: chunk * ROW_CHUNK, count: ROW_CHUNK }).then(
-          (loaded) => {
-            if (info.value?.viewId !== view.viewId) return;
-            for (const row of loaded) rows[side].set(row.index, row);
-          },
-          (caught: unknown) => {
-            pending.delete(key);
-            error.value = errorMessage(caught);
-          },
-        ),
-      );
+      const index = chunk * ROW_CHUNK;
+      if (rows[side].has(index)) continue;
+      const task =
+        pending.get(key) ??
+        loadChunk(view.viewId, side, index).finally(() => {
+          pending.delete(key);
+        });
+      pending.set(key, task);
+      tasks.push(task);
     }
     await Promise.all(tasks);
+  }
+
+  /**
+   * 1ページ分の行を取り込み、まだ有効なビューのキャッシュに反映する。
+   * @param viewId ビュー ID
+   * @param side 左右
+   * @param start 先頭行
+   * @returns 完了
+   */
+  async function loadChunk(viewId: number, side: HistorySide, start: number): Promise<void> {
+    try {
+      const loaded = await call('history:rows', { viewId, side, start, count: ROW_CHUNK });
+      if (info.value?.viewId !== viewId) return;
+      for (const row of loaded) rows[side].set(row.index, row);
+    } catch (caught) {
+      if (info.value?.viewId === viewId) error.value = errorMessage(caught);
+    }
   }
 
   return { info, error, open, rowAt, ensure };

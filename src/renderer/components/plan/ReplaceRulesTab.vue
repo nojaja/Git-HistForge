@@ -1,17 +1,13 @@
 <script setup lang="ts">
+import type { ReplaceCondition } from '@shared/replace-pattern';
 import type { ReplaceRule } from '@shared/types';
 import { computed } from 'vue';
+import { newReplaceRule } from '../../replace-condition';
 import { usePlanStore } from '../../stores/plan';
+import ReplaceConditionFields from './ReplaceConditionFields.vue';
 
 const plan = usePlanStore();
 const rules = computed(() => plan.draft?.replaceRules ?? []);
-type Target = keyof ReplaceRule['targets'];
-const TARGETS: ReadonlyArray<{ key: Target; label: string }> = [
-  { key: 'fileContent', label: '本文' },
-  { key: 'filePath', label: 'パス' },
-  { key: 'commitMessage', label: 'メッセージ' },
-  { key: 'authorCommitter', label: '作成者・コミッター' },
-];
 
 /**
  * 1. 処理名: ルールの変更
@@ -34,15 +30,7 @@ function update(index: number, change: (rule: ReplaceRule) => void): void {
  */
 function add(): void {
   plan.edit((recipe) => {
-    recipe.replaceRules.push({
-      id: `replace-${crypto.randomUUID().slice(0, 8)}`,
-      enabled: true,
-      pattern: '',
-      replacement: '',
-      isRegex: false,
-      caseSensitive: true,
-      targets: { fileContent: true, filePath: false, commitMessage: false, authorCommitter: false },
-    });
+    recipe.replaceRules.push(newReplaceRule());
   });
 }
 
@@ -73,16 +61,14 @@ function remove(index: number): void {
 }
 
 /**
- * 1. 処理名: 対象ファイルの絞り込みの設定
- * 2. 処理概要: 空欄なら絞り込みを取り除き、入力があれば glob として設定する。
- * 3. 実装理由: 空の glob を保存しないため。
+ * 共通の検索条件フォームで変更した項目をルールの下書きへ反映する。
  * @param index ルールの位置
- * @param glob 入力値
+ * @param condition 更新後の検索条件
  */
-function setGlob(index: number, glob: string): void {
+function updateCondition(index: number, condition: ReplaceCondition): void {
   update(index, (rule) => {
-    if (glob === '') delete rule.fileGlobFilter;
-    else rule.fileGlobFilter = glob;
+    Object.assign(rule, condition);
+    if (condition.fileGlobFilter === undefined) delete rule.fileGlobFilter;
   });
 }
 
@@ -99,77 +85,55 @@ const issuesFor = (id: string) => plan.issues.filter((issue) => issue.target ===
       class="rule"
       data-testid="replace-rule"
     >
-      <div class="row">
-        <input
-          type="checkbox"
-          :checked="rule.enabled"
-          title="有効"
-          @change="update(index, (r) => (r.enabled = checked($event)))"
-        >
-        <input
-          type="text"
-          :value="rule.pattern"
-          placeholder="検索"
-          @input="update(index, (r) => (r.pattern = text($event)))"
-        >
-        →
-        <input
-          type="text"
-          :value="rule.replacement"
-          placeholder="置換後"
-          @input="update(index, (r) => (r.replacement = text($event)))"
-        >
-        <button
-          type="button"
-          :disabled="index === 0"
-          @click="move(index, -1)"
-        >
-          ↑
-        </button>
-        <button
-          type="button"
-          :disabled="index === rules.length - 1"
-          @click="move(index, 1)"
-        >
-          ↓
-        </button>
-        <button
-          type="button"
-          @click="remove(index)"
-        >
-          削除
-        </button>
-      </div>
-      <div class="row options">
-        <label><input
-          type="checkbox"
-          :checked="rule.isRegex"
-          @change="update(index, (r) => (r.isRegex = checked($event)))"
-        >正規表現</label>
-        <label><input
-          type="checkbox"
-          :checked="rule.caseSensitive"
-          @change="update(index, (r) => (r.caseSensitive = checked($event)))"
-        >大小区別</label>
-        <label
-          v-for="target in TARGETS"
-          :key="target.key"
-        ><input
-          type="checkbox"
-          :checked="rule.targets[target.key]"
-          @change="update(index, (r) => (r.targets[target.key] = checked($event)))"
-        >{{ target.label }}</label>
-        <input
-          type="text"
-          :value="rule.fileGlobFilter ?? ''"
-          placeholder="対象ファイル（glob）"
-          @input="setGlob(index, text($event))"
-        >
-        <span
-          v-if="plan.dryRun?.ruleHits[rule.id]"
-          class="hits"
-        >{{ plan.dryRun.ruleHits[rule.id]?.commits }} コミット / {{ plan.dryRun.ruleHits[rule.id]?.occurrences }} 箇所</span>
-      </div>
+      <ReplaceConditionFields
+        :model-value="rule"
+        @update:model-value="updateCondition(index, $event)"
+      >
+        <template #prefix>
+          <strong class="rule-number">#{{ index + 1 }}</strong>
+          <input
+            type="checkbox"
+            :checked="rule.enabled"
+            title="有効"
+            @change="update(index, (r) => (r.enabled = checked($event)))"
+          >
+        </template>
+        <template #actions>
+          →
+          <input
+            type="text"
+            :value="rule.replacement"
+            placeholder="置換後"
+            @input="update(index, (r) => (r.replacement = text($event)))"
+          >
+          <button
+            type="button"
+            :disabled="index === 0"
+            @click="move(index, -1)"
+          >
+            ↑
+          </button>
+          <button
+            type="button"
+            :disabled="index === rules.length - 1"
+            @click="move(index, 1)"
+          >
+            ↓
+          </button>
+          <button
+            type="button"
+            @click="remove(index)"
+          >
+            削除
+          </button>
+        </template>
+        <template #options>
+          <span
+            v-if="plan.dryRun?.ruleHits[rule.id]"
+            class="hits"
+          >{{ plan.dryRun.ruleHits[rule.id]?.commits }} コミット / {{ plan.dryRun.ruleHits[rule.id]?.occurrences }} 箇所</span>
+        </template>
+      </ReplaceConditionFields>
       <p
         v-for="issue in issuesFor(rule.id)"
         :key="issue.code + issue.message"
@@ -193,15 +157,8 @@ const issuesFor = (id: string) => plan.issues.filter((issue) => issue.target ===
   border-bottom: 1px solid #d8dee4;
   padding: 6px 0;
 }
-.row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-}
-.options {
-  font-size: 12px;
-  margin-top: 4px;
+.rule-number {
+  min-width: 2em;
 }
 .hits {
   color: #57606a;

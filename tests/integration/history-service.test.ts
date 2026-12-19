@@ -1,4 +1,4 @@
-import type { HistoryRow, HistorySide, HistoryViewInfo } from '@shared/types';
+import type { HistoryRow, HistorySide, HistoryViewInfo, ReplaceRule } from '@shared/types';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { HistoryService } from '../../src/main/services/history-service';
 import { PlanService } from '../../src/main/services/plan-service';
@@ -8,6 +8,25 @@ const SECRET = 'secret.key';
 const TAG_V1 = 'refs/tags/v1';
 const MAIN_REF = 'refs/heads/main';
 const DELETE_SECRET = { id: 'del', enabled: true, kind: 'path' as const, pattern: SECRET };
+
+/**
+ * テスト用の文字列置換ルールを作る。
+ * @param pattern 検索文字列
+ * @param replacement 置換後の文字列
+ * @param target 適用対象
+ * @returns ルール
+ */
+function replaceRule(pattern: string, replacement: string, target: keyof ReplaceRule['targets']): ReplaceRule {
+  return {
+    id: pattern,
+    enabled: true,
+    pattern,
+    replacement,
+    isRegex: false,
+    caseSensitive: true,
+    targets: { fileContent: false, filePath: false, commitMessage: false, authorCommitter: false, [target]: true },
+  };
+}
 
 describe('HistoryService（docs/specs/gui-views.md 2.5）', () => {
   let fixture: ReplayFixture;
@@ -60,8 +79,14 @@ describe('HistoryService（docs/specs/gui-views.md 2.5）', () => {
     expect(left[1]?.refs).toEqual([TAG_V1]);
     expect(left[0]?.refs).toContain(MAIN_REF);
     // feature 側がすべてドロップされ、差分のなくなったマージも剪定される
-    expect(right[0]).toMatchObject({ sha: null, placeholder: 'dropped', badges: ['dropped'] });
-    expect(right[2]).toMatchObject({ sha: null, placeholder: 'dropped' });
+    expect(right[0]).toMatchObject({ sha: null, placeholder: 'dropped', badges: ['deletions', 'dropped'] });
+    expect(right[2]).toMatchObject({ sha: null, placeholder: 'dropped', badges: ['deletions', 'dropped'] });
+    expect(left[3]?.badges).toContain('deletions');
+    expect((await history.commitDetail(info.viewId, 'right', 3))?.removedFiles).toMatchObject([
+      { path: SECRET, status: 'D', recipeDeletion: true, oldBlob: expect.any(String), newBlob: null },
+    ]);
+    expect((await history.commitDetail(info.viewId, 'left', 3))?.files.find((file) => file.path === SECRET)?.recipeDeletion)
+      .toBe(true);
     expect(left.map((row) => row.counterpart)).toEqual([1, 1, 3, 3, 4]);
     expect(right.map((row) => row.counterpart)).toEqual([null, 1, null, 3, 4]);
     expect(right[3]?.badges).toContain('deletions');
@@ -74,11 +99,76 @@ describe('HistoryService（docs/specs/gui-views.md 2.5）', () => {
     expect(leftIndependent.map((row) => row.counterpart)).toEqual([0, 0, 1, 1, 2]);
   });
 
+  it('統合後のコミットのメタデータと、削除ルール適用後の親との差分を予測する', async () => {
+    const [root, child] = c as [string, string];
+    const recipe = {
+      ...fixture.workspace.store.current.recipe,
+      squashes: [{ commit: child, into: root, metadataFrom: 'A' as const, message: null }],
+      commitEdits: { [child]: { message: '予測メッセージ', authorName: 'Edited Author' } },
+    };
+    const info = await history.open({ source: 'plan', mode: 'aligned', recipe });
+    expect(info.predictionError).toBeNull();
+    expect(info.right.commitCount).toBe(2);
+    const rows = await allRows(info, 'right');
+    const result = rows.find((row) => row.origSha === child);
+    expect(result).toMatchObject({ subject: '予測メッセージ', authorName: 'Edited Author', badges: expect.arrayContaining(['squash', 'edited']) });
+    expect(rows.find((row) => row.origSha === root)).toMatchObject({ sha: null, placeholder: 'squashed' });
+    const detail = await history.commitDetail(info.viewId, 'right', result?.index ?? -1);
+    expect(detail).toMatchObject({ parents: [], message: '予測メッセージ', files: [expect.objectContaining({ path: 'app.txt', status: 'A', added: 1, deleted: 0 })] });
+  });
+
   it('レシピにエラーがあれば予測せず、右側は未処理の空欄とする', async () => {
     const recipe = { ...fixture.workspace.store.current.recipe, selectedBranches: [] };
     const info = await history.open({ source: 'plan', mode: 'aligned', recipe });
     expect(info.predictionError).toContain('エラー');
     expect(info.left.rowCount).toBe(0);
+  });
+
+  it('予測のコミットと変更ファイルに置換を示し、元ファイルと置換後の差分を取得できる', async () => {
+    const recipe = {
+      ...fixture.workspace.store.current.recipe,
+      replaceRules: [
+        { ...replaceRule('skip', 'none', 'fileContent'), enabled: false },
+        replaceRule('v3', 'masked', 'fileContent'),
+        replaceRule('app.txt', 'clean.txt', 'filePath'),
+      ],
+    };
+    const info = await history.open({ source: 'plan', mode: 'aligned', recipe });
+    const rows = await allRows(info, 'right');
+    const row = rows.find((item) => item.origSha === c[3]);
+    expect(row?.badges).toContain('replacement');
+    expect(row?.replacementRuleNumbers).toEqual([2, 3]);
+    expect(rows.find((item) => item.origSha === c[2])?.badges).not.toContain('replacement');
+    const detail = await history.commitDetail(info.viewId, 'right', row?.index ?? -1);
+    const replacement = detail?.files.find((entry) => entry.path === 'clean.txt')?.replacement;
+    expect(replacement).toMatchObject({
+      oldPath: 'app.txt', path: 'clean.txt', pathRuleNumbers: [3], contentRuleNumbers: [2],
+    });
+    expect(detail?.files.find((entry) => entry.path === 'bin.dat')?.replacement).toBeUndefined();
+    const content = await history.fileContent({
+      viewId: info.viewId,
+      before: { side: 'left', blob: replacement?.oldBlob ?? null, path: 'app.txt' },
+      after: { side: 'right', blob: replacement?.newBlob ?? null, path: 'clean.txt' },
+    });
+    expect(content).toEqual({
+      kind: 'text', before: { text: 'v3\n', encoding: 'utf8' }, after: { text: 'masked\n', encoding: 'utf8' },
+    });
+  });
+
+  it('置換で空になったコミットも予測の行揃えで見つけられる', async () => {
+    const recipe = {
+      ...fixture.workspace.store.current.recipe,
+      replaceRules: [replaceRule('v2', 'v1', 'fileContent')],
+    };
+    const info = await history.open({ source: 'plan', mode: 'aligned', recipe });
+    const row = (await allRows(info, 'right')).find((item) => item.origSha === c[1]);
+    expect(row).toMatchObject({ placeholder: 'dropped', badges: ['replacement', 'deletions', 'dropped'] });
+    expect(await history.search({
+      viewId: info.viewId, side: 'right', query: '文字列置換', regex: false, caseSensitive: false,
+    })).toEqual([row?.index]);
+    expect(await history.correspondence(info.viewId, row?.index ?? -1)).toMatchObject({
+      replacements: [{ oldPath: 'app.txt', path: 'app.txt' }],
+    });
   });
 
   it('リプレイ前は未処理、完了後は予測グラフと同じ形になる', async () => {

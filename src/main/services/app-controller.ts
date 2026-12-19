@@ -1,6 +1,7 @@
 import type { AppEventName, AppEvents } from '@shared/ipc';
 import type {
   CreateWorkspaceRequest,
+  DryRunProgress,
   DryRunResult,
   ExecutionLogEvent,
   ExecutionLogRecord,
@@ -36,7 +37,8 @@ import { ReplayService } from './replay-service';
 import type { OpenedWorkspace, WorkspaceService } from './workspace-service';
 
 /** アプリ操作のエラー種別。 */
-export type AppErrorCode = 'NO_ACTIVE_WORKSPACE' | 'BUSY' | 'NOT_EDITABLE' | 'INVALID_VERIFICATION';
+export type AppErrorCode =
+  'NO_ACTIVE_WORKSPACE' | 'BUSY' | 'NOT_EDITABLE' | 'INVALID_VERIFICATION' | 'DRY_RUN_CANCELLED';
 
 /**
  * 1. 処理名: アプリ操作エラー
@@ -92,6 +94,15 @@ interface ActiveWorkspace {
   replay: ReplayService;
   history: HistoryService;
   unsubscribe: () => void;
+  closing: boolean;
+}
+
+/** 同じレシピに対する予測とドライランが共有する処理。 */
+interface DryRunJob {
+  key: string;
+  abort: AbortController;
+  result: Promise<DryRunResult>;
+  progress: () => DryRunProgress;
 }
 
 /** ログ通知をまとめる既定の間隔（ミリ秒）。 */
@@ -129,7 +140,9 @@ export class AppController {
   private importAbort: AbortController | null = null;
   private pendingLogs: ExecutionLogRecord[] = [];
   private logTimer: NodeJS.Timeout | null = null;
-  private lastDryRun: { key: string; result: Promise<DryRunResult> } | null = null;
+  private lastDryRun: DryRunJob | null = null;
+  private readonly dryRunJobs = new Set<DryRunJob>();
+  private requestedDryRun: { requestId: number; job: DryRunJob } | null = null;
   private readonly queue = new OperationQueue();
   private readonly sessionListeners = new Set<SessionViewListener>();
   private importingPath: string | null = null;
@@ -296,6 +309,8 @@ export class AppController {
     if (!active) return;
     if (isBusyState(active.opened.store.current.state))
       throw new AppError('BUSY', '処理の実行中はワークスペースを閉じられません。一時停止してから閉じてください');
+    active.closing = true;
+    await this.stopDryRuns();
     active.unsubscribe();
     await active.replay.dispose();
     await active.history.close();
@@ -376,15 +391,88 @@ export class AppController {
    * @returns Dry-Run 結果
    */
   dryRun(recipe: RewriteRecipe): Promise<DryRunResult> {
-    const key = JSON.stringify(recipe);
-    if (this.lastDryRun?.key !== key) {
-      const result = this.require().plan.dryRun(recipe);
-      this.lastDryRun = { key, result };
-      result.catch(() => {
-        if (this.lastDryRun?.result === result) this.lastDryRun = null;
-      });
+    return this.dryRunJob(recipe).result;
+  }
+
+  /**
+   * 1. 処理名: GUI からのドライラン解析
+   * 2. 処理概要: レシピの解析を開始または共有し、GUI の要求 ID を付けて現在の進捗を通知する。
+   * 3. 実装理由: 予測グラフと同じ計算を再利用しつつ、明示的な解析を停止できるようにするため。
+   * @param recipe 編集中のレシピ
+   * @param requestId GUI の要求 ID
+   * @returns ドライラン結果
+   */
+  async runDryRun(recipe: RewriteRecipe, requestId: number): Promise<DryRunResult> {
+    if (this.requestedDryRun) throw new AppError('BUSY', 'ドライランを解析中です');
+    const job = this.dryRunJob(recipe);
+    this.requestedDryRun = { requestId, job };
+    try {
+      this.deps.emit('dryRunProgress', { requestId, progress: job.progress() });
+      return await job.result;
+    } finally {
+      this.requestedDryRun = null;
     }
-    return this.lastDryRun.result;
+  }
+
+  /**
+   * 1. 処理名: ドライラン停止
+   * 2. 処理概要: 画面の要求に対応する実行を停止する。
+   * 3. 実装理由: 遅れて届いた停止要求で次の解析が停止しないようにするため。
+   * @param requestId 停止する GUI の要求 ID
+   */
+  cancelDryRun(requestId: number): void {
+    const request = this.requestedDryRun;
+    if (request?.requestId === requestId) {
+      request.job.abort.abort(new AppError('DRY_RUN_CANCELLED', 'ドライランを停止しました'));
+    }
+  }
+
+  /**
+   * 1. 処理名: 同じレシピのドライランの共有
+   * 2. 処理概要: 同じレシピの直近の処理を共有し、失敗・停止した結果をキャッシュから外す。
+   * 3. 実装理由: グラフと影響集計の計算を重複させず、停止後に再実行できるようにするため。
+   * @param recipe 編集中のレシピ
+   * @returns 進行中または完了済みのドライラン
+   */
+  private dryRunJob(recipe: RewriteRecipe): DryRunJob {
+    const active = this.require();
+    if (active.closing) throw new AppError('BUSY', 'ワークスペースを閉じています');
+    const key = JSON.stringify(recipe);
+    if (this.lastDryRun?.key === key && !this.lastDryRun.abort.signal.aborted) return this.lastDryRun;
+    const abort = new AbortController();
+    let progress: DryRunProgress = { phase: 'preparing' };
+    const result = active.plan.dryRun(recipe, {
+      signal: abort.signal,
+      onProgress: (update) => {
+        progress = update;
+        const requested = this.requestedDryRun;
+        if (requested?.job.abort === abort)
+          this.deps.emit('dryRunProgress', { requestId: requested.requestId, progress });
+      },
+    });
+    const job: DryRunJob = { key, result, abort, progress: () => progress };
+    this.lastDryRun = job;
+    this.dryRunJobs.add(job);
+    void result.then(
+      () => this.dryRunJobs.delete(job),
+      () => {
+        this.dryRunJobs.delete(job);
+        if (this.lastDryRun === job) this.lastDryRun = null;
+      },
+    );
+    return job;
+  }
+
+  /**
+   * 1. 処理名: ワークスペースのドライラン終了
+   * 2. 処理概要: 実行中の解析を停止し、各解析の処理が終了するまで待つ。
+   * 3. 実装理由: ワークスペースを閉じる際に読み込みプロセスを残さないため。
+   */
+  private async stopDryRuns(): Promise<void> {
+    const jobs = [...this.dryRunJobs];
+    for (const { abort } of jobs) abort.abort(new AppError('DRY_RUN_CANCELLED', 'ワークスペースを閉じています'));
+    await Promise.allSettled(jobs.map(({ result }) => result));
+    this.lastDryRun = null;
   }
 
   /**
@@ -477,10 +565,13 @@ export class AppController {
   private launchReplay(command: ReplayCommand): QueuedOperation<void> {
     const operation = this.queue.launch(
       async () => {
-        const { replay, opened } = this.require();
+        const { replay, opened, history } = this.require();
         if (command.kind === 'abort' && isBusyState(opened.store.current.state)) {
           replay.requestPause();
           await this.runningReplay?.catch(() => undefined);
+        }
+        if (command.kind === 'reset' && ['ABORTED', 'FAILED', 'COMPLETED'].includes(opened.store.current.state)) {
+          await history.close();
         }
         const running = executeReplayCommand(replay, command);
         this.runningReplay = running;
@@ -656,8 +747,10 @@ export class AppController {
    * @param settings 外部ツール設定
    * @returns 保存した設定
    */
-  saveExternalTools(settings: ExternalToolSettings): Promise<ExternalToolSettings> {
-    return this.deps.externalTools.write(settings);
+  async saveExternalTools(settings: ExternalToolSettings): Promise<ExternalToolSettings> {
+    const saved = await this.deps.externalTools.write(settings);
+    this.deps.git.executable = saved.gitExecutable ?? 'git';
+    return saved;
   }
 
   /**
@@ -690,6 +783,8 @@ export class AppController {
     this.cancelImport();
     const active = this.active;
     if (active) {
+      active.closing = true;
+      await this.stopDryRuns();
       active.replay.requestPause();
       active.unsubscribe();
       await active.replay.dispose();
@@ -715,6 +810,7 @@ export class AppController {
     this.lastDryRun = null;
     this.active = {
       opened,
+      closing: false,
       plan,
       replay: new ReplayService({ git, workspace: opened, killer, platform, now, newId }),
       history: new HistoryService({ git, workspace: opened, plan, predict: (recipe) => this.dryRun(recipe) }),

@@ -40,10 +40,11 @@ export class CatFileBatch extends PersistentProcess<GitObject | null> {
    * 3. 実装理由: リポジトリごとに読み出し用プロセスを1つ持つため。
    * @param git GitCli
    * @param repoDir リポジトリのディレクトリ
+   * @param signal 読み込みの停止要求
    * @returns 起動した CatFileBatch
    */
-  static start(git: GitCli, repoDir: string): CatFileBatch {
-    return new CatFileBatch(git.spawnPersistent(['cat-file', '--batch'], repoDir));
+  static start(git: GitCli, repoDir: string, signal?: AbortSignal): CatFileBatch {
+    return new CatFileBatch(git.spawnPersistent(['cat-file', '--batch'], repoDir, signal));
   }
 
   /**

@@ -172,6 +172,7 @@ stateDiagram-v2
     VERIFYING --> PAUSED_USER : ユーザー一時停止（実行中タスクを強制終了）
     FINALIZING --> FAILED : 最終化エラー（再実行可能）
     FAILED --> FINALIZING : 最終化の再実行（最終化で失敗した場合のみ）
+    COMPLETED --> PLANNING : 作り直して再計画
     ABORTED --> PLANNING : リセットして再計画
     FAILED --> PLANNING : リセットして再計画（ミラー作成済みの場合のみ）
 ```
@@ -179,7 +180,7 @@ stateDiagram-v2
 ### 4.1 状態遷移の補足規則
 - **編集レシピの固定**: `REPLAYING` へ遷移した時点で `RewriteRecipe.revision` を `ReplayProgress.recipeRevision` に固定し、以降レシピは変更できない。一時停止中（`PAUSED_*`）に変更できるのは検証設定（`VerificationConfig`）のみとする。
 - **実行中の中止**: GUIの「中止」はまず実行中タスクを `ProcessTreeKiller` で終了して `PAUSED_USER` へ遷移し、確認ダイアログを経て `ABORTED` へ遷移する。
-- **リセットして再計画**: `ABORTED` / `FAILED` から、出力リポジトリ（`<repo-name>/`）・`commit-map.jsonl` を破棄・再初期化して `PLANNING` へ戻せる。`execution-log.jsonl` は追記のまま保持する。ミラー作成前に `FAILED` となった場合は再計画できず、ワークスペースの削除のみ提示する。
+- **リセットして再計画**: `ABORTED` / `FAILED` / `COMPLETED` から、出力リポジトリ（`<repo-name>/`）・`commit-map.jsonl` を破棄・再初期化して `PLANNING` へ戻せる。`execution-log.jsonl` は追記のまま保持する。ミラー作成前に `FAILED` となった場合は再計画できず、ワークスペースの削除のみ提示する。
 - **最終化の開始**: 全コミットが確定すると `READY_TO_FINALIZE` で停止し、自動では最終化しない。ユーザーは履歴比較等で結果を確認し、明示操作（GUI は確認ダイアログ、MCP は `confirm: true`）で最終化を開始する。結果に問題があれば中止（`ABORTED`）して再計画できる。この状態ではレシピ・検証設定とも変更できない。
 - **失敗した段階の記録**: `FAILED` へ遷移するときは `lastError.stage`（`'initializing' | 'finalizing'`）に失敗した段階を記録する。最終化の再実行（`FAILED → FINALIZING`）は `stage: 'finalizing'` の場合のみ許可する。
 - **強制終了からの復旧**: ワークスペースを開いたときに保存されている状態が次のいずれかであれば、表に従って復旧する（`docs/specs/workspace-and-session.md` 3.4節）。

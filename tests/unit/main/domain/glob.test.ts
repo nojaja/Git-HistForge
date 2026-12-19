@@ -5,7 +5,7 @@ import {
   createGlobMatcher,
   validateDeleteRule,
   validatePathPattern,
-} from '../../../../src/main/domain/glob';
+} from '../../../../src/shared/git-glob';
 
 /** テスト用の削除ルールを生成する。 */
 function del(id: string, kind: DeleteRule['kind'], pattern: string, enabled = true): DeleteRule {

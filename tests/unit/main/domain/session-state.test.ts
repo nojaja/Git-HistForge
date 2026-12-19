@@ -52,7 +52,7 @@ describe('セッション状態マシン（docs/domain.md 第4節）', () => {
     ['REPLAYING', 'ABORTED', {}, rejected('NOT_ALLOWED')],
     ['VERIFYING', 'ABORTED', {}, rejected('NOT_ALLOWED')],
     ['READY_TO_FINALIZE', 'REPLAYING', {}, rejected('NOT_ALLOWED')],
-    ['COMPLETED', 'PLANNING', {}, rejected('NOT_ALLOWED')],
+    ['COMPLETED', 'PLANNING', {}, OK],
     ['PLANNING', 'PLANNING', {}, rejected('NOT_ALLOWED')],
     ['INITIALIZING', 'REPLAYING', {}, rejected('NOT_ALLOWED')],
     ['FAILED', 'FINALIZING', { failureStage: 'finalizing' }, OK],

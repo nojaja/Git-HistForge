@@ -16,6 +16,7 @@ export const NODE = `"${process.execPath}"`;
 /** リプレイの結合テスト用の環境。 */
 export interface ReplayFixture {
   source: TestRepo;
+  git: GitCli;
   workspace: OpenedWorkspace;
   service: ReplayService;
   /** 出力リポジトリで git を実行する。 */
@@ -72,6 +73,7 @@ export async function createReplayFixture(build: (repo: TestRepo) => Promise<voi
     });
   const fixture = {
     source,
+    git,
     workspace: await workspaces.create({ sourceUri: source.path, parentDir: temp.path, workspaceName: 'ws' }),
   } as ReplayFixture;
   fixture.service = createService(fixture.workspace);

@@ -113,6 +113,19 @@ describe('AppController', () => {
     expect(await controller.readLog(1)).toHaveLength(1);
   });
 
+  it('ドライランの要求だけを停止し、同じレシピを再解析できる', async () => {
+    const { session } = await create();
+    const interrupted = controller.runDryRun(session.recipe, 1);
+    expect(lastEvent('dryRunProgress')).toEqual({ requestId: 1, progress: { phase: 'preparing' } });
+    controller.cancelDryRun(1);
+    await expect(interrupted).rejects.toMatchObject({ code: 'DRY_RUN_CANCELLED' });
+    const retry = controller.runDryRun(session.recipe, 2);
+    controller.cancelDryRun(1);
+    await expect(retry).resolves.toMatchObject({ totals: { commits: 2 } });
+    expect(lastEvent('dryRunProgress')).toEqual({ requestId: 2, progress: { phase: 'summarizing' } });
+    expect(controller.currentView()?.session.state).toBe('PLANNING');
+  });
+
   it('検証設定は問題があれば保存せず、問題がなければ保存する', async () => {
     const view = await create();
     const base = view.session.verification;

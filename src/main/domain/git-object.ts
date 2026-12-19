@@ -4,6 +4,12 @@ import type { Sha } from '@shared/types';
 /** git のオブジェクト種別。 */
 export type GitObjectKind = 'blob' | 'tree' | 'commit' | 'tag';
 
+/** Git オブジェクトの種別と生データ。 */
+export interface GitObject {
+  type: GitObjectKind;
+  content: Buffer;
+}
+
 /**
  * 1. 処理名: オブジェクト読み出し口
  * 2. 処理概要: SHA を指定して git オブジェクトの種別と内容を読み出すインターフェース。存在しなければ null。
@@ -11,7 +17,7 @@ export type GitObjectKind = 'blob' | 'tree' | 'commit' | 'tag';
  *    メモリ上のオブジェクトで検証できるようにするため（依存関係逆転）。
  */
 export interface GitObjectReader {
-  read(sha: Sha): Promise<{ type: GitObjectKind; content: Buffer } | null>;
+  read(sha: Sha): Promise<GitObject | null>;
 }
 
 /**

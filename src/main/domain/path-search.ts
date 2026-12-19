@@ -1,5 +1,5 @@
-import type { PathSearchResult } from '@shared/types';
-import { createGlobMatcher, pathPatternErrorMessage, validateGlobPattern } from './glob';
+import { createGlobMatcher, pathPatternErrorMessage, validateGlobPattern } from '@shared/git-glob';
+import type { PathSearchRequest, PathSearchResult } from '@shared/types';
 
 /**
  * 1. 処理名: 検索語のエラー
@@ -49,12 +49,14 @@ export function createPathQueryMatcher(query: string): (path: string) => boolean
  * 2. 処理概要: パスの一覧から検索語に一致するものを、上限件数まで返す。
  * 3. 実装理由: 履歴内の全ファイルから削除対象を探せるようにするため（docs/specs/gui-views.md 2.2）。
  * @param paths 検索対象のパス（昇順）
- * @param query 検索語
- * @param limit 上限件数
+ * @param request 検索語・完全一致の指定・上限件数
+ * @param request.query 検索語
+ * @param request.limit 上限件数
+ * @param request.mode 完全一致の指定
  * @returns 検索結果
  */
-export function searchPaths(paths: readonly string[], query: string, limit: number): PathSearchResult {
-  const matches = paths.filter(createPathQueryMatcher(query));
+export function searchPaths(paths: readonly string[], { query, limit, mode }: PathSearchRequest): PathSearchResult {
+  const matches = paths.filter(mode === 'exact' ? (path) => path === query : createPathQueryMatcher(query));
   return { paths: matches.slice(0, limit), total: matches.length, truncated: matches.length > limit };
 }
 

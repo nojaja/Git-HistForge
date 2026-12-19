@@ -7,8 +7,10 @@ import type {
   DiffSide,
   DryRunResult,
   FileChangeEntry,
+  FileContent,
   FileDiff,
   FileDiffRequest,
+  FileText,
   HistoryRow,
   HistoryRowsRequest,
   HistorySearchRequest,
@@ -17,14 +19,16 @@ import type {
   HistoryViewInfo,
   OpenHistoryRequest,
   PersonInfo,
+  PlannedCommit,
   RepositorySide,
   RewriteRecipe,
   Sha,
 } from '@shared/types';
+import { REPLACEMENT_BADGE_LABEL } from '@shared/types';
 import { createTwoFilesPatch } from 'diff';
 import { type ParsedCommit, parseCommit } from '../domain/commit-object';
 import { containsNulByte } from '../domain/content-class';
-import { EMPTY_TREE_SHA } from '../domain/git-object';
+import { EMPTY_TREE_SHA, type GitObjectReader } from '../domain/git-object';
 import {
   buildCompareModel,
   type CompareModel,
@@ -34,6 +38,7 @@ import {
   cellsFromRecords,
   type EditedCell,
 } from '../domain/history-compare';
+import { diffPredictedTrees, markFileReplacements, removedFilesOf, replacementsOf } from '../domain/predicted-diff';
 import {
   compareTreeLists,
   createCommitMatcher,
@@ -50,6 +55,21 @@ import type { OpenedWorkspace } from './workspace-service';
 
 /** 本文差分を表示する上限（docs/specs/gui-views.md 第3節）。 */
 export const MAX_DIFF_BYTES = 1024 * 1024;
+const UTF8_FILE_DECODER = new TextDecoder('utf8', { fatal: true, ignoreBOM: true });
+
+/**
+ * ファイルの表示文字列を作る。UTF-8 以外はバイト値を保つ Latin-1 で読む。
+ * @param bytes blob のバイト列
+ * @returns 表示文字列と文字コード
+ */
+function decodeFileText(bytes: Buffer | null): FileText | null {
+  if (!bytes) return null;
+  try {
+    return { text: UTF8_FILE_DECODER.decode(bytes), encoding: 'utf8' };
+  } catch {
+    return { text: bytes.toString('latin1'), encoding: 'latin1' };
+  }
+}
 
 /** 保持する履歴ビューの数（古いものから捨てる）。 */
 const MAX_VIEWS = 8;
@@ -62,6 +82,7 @@ interface BlobSource {
   repo: string;
   blob: Sha | null;
   path: string;
+  reader?: GitObjectReader;
 }
 
 /**
@@ -93,6 +114,7 @@ interface HistoryView {
   pair: ComparePair;
   /** 元コミット → 計画済みコミット（予測のみ）。 */
   plan: DryRunResult | null;
+  planned: ReadonlyMap<Sha, PlannedCommit>;
   /** 元コミット → 確定記録（リプレイ・完了のみ）。 */
   records: Map<Sha, CommitMapRecord>;
 }
@@ -183,11 +205,20 @@ export class HistoryService {
       source: request.source,
       mode: request.mode,
       left: { rowCount: pair.left.rows.length, laneCount: pair.left.layout.laneCount },
-      right: { rowCount: pair.right.rows.length, laneCount: pair.right.layout.laneCount },
+      right: {
+        rowCount: pair.right.rows.length,
+        laneCount: pair.right.layout.laneCount,
+        commitCount: model.independent.right.rows.length,
+      },
       predictionError,
     };
-    this.views.set(info.viewId, { info, pair, plan, records });
-    for (const id of [...this.views.keys()].slice(0, Math.max(0, this.views.size - MAX_VIEWS))) this.views.delete(id);
+    const planned = new Map(plan?.commits.map((commit) => [commit.origSha, commit]));
+    this.views.set(info.viewId, { info, pair, plan, planned, records });
+    if (this.views.size > MAX_VIEWS) {
+      const stale = [...this.views.values()].find((entry) => entry.info.predictionError && entry.info !== info);
+      const id = stale?.info.viewId ?? this.views.keys().next().value;
+      if (id !== undefined) this.views.delete(id);
+    }
     return info;
   }
 
@@ -209,7 +240,7 @@ export class HistoryService {
 
   /**
    * 1. 処理名: 検索
-   * 2. 処理概要: 指定した側の全行を、メッセージ・Author・SHA・参照名で照合し、該当する行番号を返す。
+   * 2. 処理概要: 指定した側の全行を、メッセージ・Author・SHA・参照名・文字列置換バッジで照合する。
    * 3. 実装理由: 表示範囲外の行も含めて検索し、前後移動できるようにするため（docs/specs/gui-views.md 2.5.1）。
    * @param request 検索条件
    * @returns 該当する行番号（昇順）
@@ -221,9 +252,10 @@ export class HistoryService {
     const matched = await Promise.all(
       rows.map(async (row) => {
         const summary = await this.summaryOf(view, request.side, row);
-        const texts = summary
-          ? [summary.message, summary.parsed.author.name, summary.parsed.author.email, ...row.refs]
-          : row.refs;
+        const texts = [...row.refs];
+        if (summary) texts.push(summary.message, summary.parsed.author.name, summary.parsed.author.email);
+        if (row.badges.includes('replacement')) texts.push(REPLACEMENT_BADGE_LABEL);
+        if (row.badges.includes('deletions') || this.hasRecipeDeletion(view, row.origSha)) texts.push('ファイル削除');
         return matcher({ sha: row.sha, texts });
       }),
     );
@@ -232,7 +264,7 @@ export class HistoryService {
 
   /**
    * 1. 処理名: コミット詳細
-   * 2. 処理概要: 指定した行のコミットのメタデータ・メッセージ・参照と、第1親との変更ファイルを返す。予測・空欄行は null。
+   * 2. 処理概要: 指定した行のコミットのメタデータ・メッセージ・参照と、第1親との変更ファイルを返す。空欄行は null。
    * 3. 実装理由: 詳細パネルの表示に使うため（docs/specs/gui-views.md 2.5.3）。
    * @param viewId ビュー ID
    * @param side 左右
@@ -242,18 +274,21 @@ export class HistoryService {
   async commitDetail(viewId: number, side: HistorySide, index: number): Promise<CommitDetail | null> {
     const view = this.view(viewId);
     const row = view.pair[side].rows[index];
-    if (!row?.sha || this.isPredicted(view, side)) return null;
-    const repo = this.repoOf(view, side);
-    const summary = await this.summary(repo, row.sha);
+    if (!row?.sha) return null;
+    const summary = await this.summaryOf(view, side, row);
+    if (!summary) return null;
     const parent = summary.parsed.parents[0] ?? EMPTY_TREE_SHA;
+    const files = await this.diffRows(view, side, parent, row.sha);
     return {
       sha: row.sha,
+      ...(this.isPredicted(view, side) ? { origSha: row.origSha } : {}),
       parents: summary.parsed.parents,
       author: personInfo(summary.parsed.author),
       committer: personInfo(summary.parsed.committer),
       message: summary.message,
       refs: row.refs,
-      files: await this.diffCommits(repo, parent, row.sha),
+      files,
+      ...this.annotatePlannedFiles(view, side, row.origSha, files),
     };
   }
 
@@ -265,15 +300,17 @@ export class HistoryService {
    * @param side 左右
    * @param from 比較元の行番号
    * @param to 比較先の行番号
-   * @returns 変更ファイル（予測・空欄行は空）
+   * @returns 変更ファイル（空欄行は空）
    */
   async compareRows(viewId: number, side: HistorySide, from: number, to: number): Promise<FileChangeEntry[]> {
     const view = this.view(viewId);
     const rows = view.pair[side].rows;
     const before = rows[from]?.sha;
-    const after = rows[to]?.sha;
-    if (!before || !after || this.isPredicted(view, side)) return [];
-    return this.diffCommits(this.repoOf(view, side), before, after);
+    const after = rows[to];
+    if (!before || !after?.sha) return [];
+    const files = await this.diffRows(view, side, before, after.sha);
+    this.annotatePlannedFiles(view, side, after.origSha, files);
+    return files;
   }
 
   /**
@@ -289,7 +326,7 @@ export class HistoryService {
     const view = this.view(viewId);
     const origSha = view.pair.left.rows[index]?.sha;
     if (!origSha) return null;
-    if (view.plan) return this.predictedCorrespondence(view.plan, origSha);
+    if (view.plan) return this.predictedCorrespondence(view.planned.get(origSha), origSha);
     const newSha = view.records.get(origSha)?.newSha ?? null;
     const record = view.records.get(origSha);
     if (!newSha || record?.outcome === 'dropped_empty' || record?.outcome === 'squashed_into_next')
@@ -321,9 +358,24 @@ export class HistoryService {
    */
   fileDiff(request: FileDiffRequest): Promise<FileDiff> {
     const view = this.view(request.viewId);
-    return this.blobDiff(
-      { repo: this.repoOf(view, request.before.side), blob: request.before.blob, path: request.before.path },
-      { repo: this.repoOf(view, request.after.side), blob: request.after.blob, path: request.after.path },
+    return this.blobDiff(this.blobSource(view, request.before), this.blobSource(view, request.after));
+  }
+
+  /**
+   * 差分ビューに元と変更後の全文を返す。バイナリと巨大ファイルにはサイズと ID を返す。
+   * @param request 差分の要求
+   * @returns ファイル内容
+   */
+  fileContent(request: FileDiffRequest): Promise<FileContent> {
+    const view = this.view(request.viewId);
+    return this.compareBlobs(
+      this.blobSource(view, request.before),
+      this.blobSource(view, request.after),
+      (before, after) => ({
+        kind: 'text',
+        before: decodeFileText(before),
+        after: decodeFileText(after),
+      }),
     );
   }
 
@@ -426,7 +478,8 @@ export class HistoryService {
     if (source === 'plan') {
       try {
         const plan = await this.deps.predict(recipe);
-        return { cells: cellsFromPlan(plan.commits), plan, records: new Map(), predictionError: null };
+        const cells = cellsFromPlan(plan.commits, Object.keys(recipe.commitEdits));
+        return { cells, plan, records: new Map(), predictionError: null };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         return { cells: new Map(), plan: null, records: new Map(), predictionError: message };
@@ -504,15 +557,26 @@ export class HistoryService {
       authorTime: summary ? unixTime(summary.parsed.author.date) : null,
       refs: row.refs,
       layout: sideData.layout.rows[index] ?? { lane: null, color: null, isMerge: false, hasRefs: false, segments: [] },
-      badges: row.badges,
+      badges: side === 'left' && this.hasRecipeDeletion(view, row.origSha) ? ['deletions', ...row.badges] : row.badges,
+      ...(row.replacementRuleNumbers ? { replacementRuleNumbers: row.replacementRuleNumbers } : {}),
       counterpart: row.counterpart,
     };
   }
 
   /**
+   * 選択した履歴の計画または確定記録にファイル削除があるか確認する。
+   * @param view ビュー
+   * @param sha 元コミット
+   * @returns ファイル削除の影響がある場合 true
+   */
+  private hasRecipeDeletion(view: HistoryView, sha: Sha): boolean {
+    return view.planned.get(sha)?.changes.deletions ?? view.records.get(sha)?.changes.deletions ?? false;
+  }
+
+  /**
    * 1. 処理名: 行のコミット情報
-   * 2. 処理概要: 行のコミットを読み出す。予測の右側は対応する元コミットの情報を使い、空欄行は null とする。
-   * 3. 実装理由: 予測では新オブジェクトがないため、元のメタデータで代わりに表示するため。
+   * 2. 処理概要: 行のコミットを読み出す。空欄行は null とする。
+   * 3. 実装理由: グラフとコミット詳細で同じ予測メタデータを使うため。
    * @param view ビュー
    * @param side 左右
    * @param row 行
@@ -520,8 +584,21 @@ export class HistoryService {
    */
   private summaryOf(view: HistoryView, side: HistorySide, row: CompareRow): Promise<CommitSummary | null> {
     if (row.sha === null) return Promise.resolve(null);
-    const sha = this.isPredicted(view, side) ? row.origSha : row.sha;
-    return this.summary(this.repoOf(view, side), sha);
+    return this.viewSummary(view, side, row.sha);
+  }
+
+  /**
+   * 予測で生成したコミットを優先し、既存コミットはリポジトリから読む。
+   * @param view ビュー
+   * @param side 左右
+   * @param sha コミット ID
+   * @returns コミット概要
+   */
+  private viewSummary(view: HistoryView, side: HistorySide, sha: Sha): Promise<CommitSummary> {
+    const object = this.isPredicted(view, side) && view.plan && this.deps.plan.predictedObject(view.plan, sha);
+    if (!object) return this.summary(this.repoOf(view, side), sha);
+    const parsed = parseCommit(object.content);
+    return Promise.resolve({ parsed, message: parsed.message.toString('utf8') });
   }
 
   /**
@@ -564,6 +641,47 @@ export class HistoryService {
       this.readers.set(repo, reader);
     }
     return reader;
+  }
+
+  /**
+   * 予測のオブジェクトをミラーのオブジェクトと合わせて読む。
+   * @param view ビュー
+   * @returns 読み出し口
+   */
+  private predictionReader(view: HistoryView): GitObjectReader {
+    const mirror = this.reader(this.deps.workspace.layout.sourceMirror);
+    return { read: async (sha) => (view.plan && this.deps.plan.predictedObject(view.plan, sha)) || mirror.read(sha) };
+  }
+
+  /**
+   * 選択した側のコミット間の変更を返す。
+   * @param view ビュー
+   * @param side 左右
+   * @param before 比較元のコミットまたは空ツリー
+   * @param after 比較先のコミット
+   * @returns 変更ファイル
+   */
+  private async diffRows(view: HistoryView, side: HistorySide, before: Sha, after: Sha): Promise<FileChangeEntry[]> {
+    if (!this.isPredicted(view, side)) return this.diffCommits(this.repoOf(view, side), before, after);
+    const treeOf = async (sha: Sha): Promise<Sha> =>
+      sha === EMPTY_TREE_SHA ? sha : (await this.viewSummary(view, side, sha)).parsed.tree;
+    const [oldTree, newTree] = await Promise.all([treeOf(before), treeOf(after)]);
+    return diffPredictedTrees(this.predictionReader(view), oldTree, newTree);
+  }
+
+  /**
+   * 表示側に合わせて差分の読み出し元を決める。
+   * @param view ビュー
+   * @param side 差分の片側
+   * @returns 読み出し元
+   */
+  private blobSource(view: HistoryView, side: DiffSide): BlobSource {
+    return {
+      repo: this.repoOf(view, side.side),
+      path: side.path,
+      blob: side.blob,
+      ...(this.isPredicted(view, side.side) ? { reader: this.predictionReader(view) } : {}),
+    };
   }
 
   /**
@@ -625,24 +743,62 @@ export class HistoryService {
    * 1. 処理名: 予測の対応比較
    * 2. 処理概要: 計画済みコミットのルールの影響を受けたファイルを、変更種別に応じた状態で返す。
    * 3. 実装理由: 予測では新オブジェクトがないため、影響を受けたファイルの一覧だけを示すため。
-   * @param plan Dry-Run 結果
+   * @param commit 計画済みコミット
    * @param origSha 元コミット
    * @returns 対応比較
    */
-  private predictedCorrespondence(plan: DryRunResult, origSha: Sha): Correspondence {
-    const commit = plan.commits.find((item) => item.origSha === origSha);
+  private predictedCorrespondence(commit: PlannedCommit | undefined, origSha: Sha): Correspondence {
+    const removed = removedFilesOf(commit?.changedFiles ?? []);
     const files = (commit?.changedFiles ?? []).map(
-      (file): FileChangeEntry => ({
-        status: file.kinds.includes('deleted') ? 'D' : file.kinds.includes('renamed') ? 'R' : 'M',
-        path: file.path,
-        oldPath: null,
-        oldBlob: null,
-        newBlob: null,
-        added: null,
-        deleted: null,
-      }),
+      (file): FileChangeEntry =>
+        removed.get(file.path) ?? {
+          status: file.kinds.includes('deleted') ? 'D' : file.kinds.includes('renamed') ? 'R' : 'M',
+          path: file.path,
+          oldPath: null,
+          oldBlob: null,
+          newBlob: null,
+          added: null,
+          deleted: null,
+        },
     );
-    return { origSha, newSha: commit?.newSha ?? null, predicted: true, metadata: [], files };
+    const replacements = replacementsOf(commit?.changedFiles ?? []);
+    return {
+      origSha,
+      newSha: commit?.newSha ?? null,
+      predicted: true,
+      metadata: [],
+      files,
+      ...(replacements.length > 0 ? { replacements } : {}),
+    };
+  }
+
+  /**
+   * レシピが影響したファイルを照合し、予測の差分に現れない削除と置換も返す。
+   * @param view ビュー
+   * @param side 左右
+   * @param sha 元コミット
+   * @param files コミット間の変更ファイル（該当行を更新する）
+   * @returns 別途表示するファイル
+   */
+  private annotatePlannedFiles(
+    view: HistoryView,
+    side: HistorySide,
+    sha: Sha,
+    files: FileChangeEntry[],
+  ): Pick<CommitDetail, 'otherReplacements' | 'removedFiles'> {
+    const planned = view.planned.get(sha);
+    if (!planned) return {};
+    const otherReplacements = markFileReplacements(files, replacementsOf(planned.changedFiles), side === 'left');
+    const removed = removedFilesOf(planned.changedFiles);
+    if (side === 'left') {
+      for (const entry of files) {
+        if (removed.delete(entry.path)) entry.recipeDeletion = true;
+      }
+    }
+    return {
+      ...(side === 'right' && otherReplacements.length > 0 ? { otherReplacements } : {}),
+      ...(removed.size > 0 ? { removedFiles: [...removed.values()] } : {}),
+    };
   }
 
   /**
@@ -654,7 +810,7 @@ export class HistoryService {
    */
   private async readBlob(source: BlobSource): Promise<Buffer | null> {
     if (source.blob === null) return null;
-    const object = await this.reader(source.repo).read(source.blob);
+    const object = await (source.reader ?? this.reader(source.repo)).read(source.blob);
     if (object?.type !== 'blob') throw new Error(`blob を読めません: ${source.blob}`);
     return object.content;
   }
@@ -667,7 +823,30 @@ export class HistoryService {
    * @param afterSource 変更後
    * @returns 差分
    */
-  private async blobDiff(beforeSource: BlobSource, afterSource: BlobSource): Promise<FileDiff> {
+  private blobDiff(beforeSource: BlobSource, afterSource: BlobSource): Promise<FileDiff> {
+    return this.compareBlobs(beforeSource, afterSource, (before, after) => ({
+      kind: 'text',
+      patch: createTwoFilesPatch(
+        `a/${beforeSource.path}`,
+        `b/${afterSource.path}`,
+        before?.toString('utf8') ?? '',
+        after?.toString('utf8') ?? '',
+      ),
+    }));
+  }
+
+  /**
+   * 差分の両側を読み、サイズとバイナリ判定を GUI と MCP で共有する。
+   * @param beforeSource 変更前
+   * @param afterSource 変更後
+   * @param toText テキストの場合の変換
+   * @returns 呼び出し元が必要とする本文、またはファイルの概要
+   */
+  private async compareBlobs<T>(
+    beforeSource: BlobSource,
+    afterSource: BlobSource,
+    toText: (before: Buffer | null, after: Buffer | null) => T,
+  ): Promise<T | Exclude<FileDiff, { kind: 'text' }>> {
     const [before, after] = await Promise.all([this.readBlob(beforeSource), this.readBlob(afterSource)]);
     const sizes = { oldSize: before?.length ?? null, newSize: after?.length ?? null };
     const blobs = { oldBlob: beforeSource.blob, newBlob: afterSource.blob };
@@ -675,13 +854,7 @@ export class HistoryService {
       return { kind: 'too_large', ...sizes, ...blobs };
     if ((before && containsNulByte(before)) || (after && containsNulByte(after)))
       return { kind: 'binary', ...sizes, ...blobs };
-    const patch = createTwoFilesPatch(
-      `a/${beforeSource.path}`,
-      `b/${afterSource.path}`,
-      before?.toString('utf8') ?? '',
-      after?.toString('utf8') ?? '',
-    );
-    return { kind: 'text', patch };
+    return toText(before, after);
   }
 
   /**

@@ -1,4 +1,5 @@
 import type { GitRawDate, Sha } from './common';
+import type { FileReplacement } from './plan';
 import type { RewriteRecipe } from './recipe';
 
 /** 行の上半分（上端 → 中央）または下半分（中央 → 下端）を通る線分。from / to はレーン番号。 */
@@ -29,9 +30,22 @@ export type HistorySource = 'plan' | 'replay' | 'output';
 /** 履歴比較の左右。 */
 export type HistorySide = 'left' | 'right';
 
+/** 予測グラフの表示と検索で使う文字列置換バッジ名。 */
+export const REPLACEMENT_BADGE_LABEL = '文字列置換';
+
 /** 編集後の行の差分バッジ（docs/specs/gui-views.md 2.5.2）。 */
 export type ChangeBadge =
-  'deletions' | 'paths' | 'content' | 'metadata' | 'parents' | 'squash' | 'dropped' | 'non_merge' | 'manual';
+  | 'deletions'
+  | 'paths'
+  | 'content'
+  | 'metadata'
+  | 'parents'
+  | 'squash'
+  | 'dropped'
+  | 'non_merge'
+  | 'manual'
+  | 'edited'
+  | 'replacement';
 
 /** 編集後側の空欄行の理由。 */
 export type RowPlaceholder = 'squashed' | 'dropped' | 'pending';
@@ -52,6 +66,8 @@ export interface HistoryRow {
   refs: string[];
   layout: GraphLayoutRow;
   badges: ChangeBadge[];
+  /** 予測時にヒットした文字列置換ルールの定義番号。 */
+  replacementRuleNumbers?: number[];
   /** 反対側の対応行（なければ null）。 */
   counterpart: number | null;
 }
@@ -70,7 +86,7 @@ export interface HistoryViewInfo {
   source: HistorySource;
   mode: 'aligned' | 'independent';
   left: { rowCount: number; laneCount: number };
-  right: { rowCount: number; laneCount: number };
+  right: { rowCount: number; laneCount: number; commitCount?: number };
   /** 予測グラフを作れなかった理由（レシピにエラーがある等）。 */
   predictionError: string | null;
 }
@@ -111,11 +127,17 @@ export interface FileChangeEntry {
   /** 追加・削除行数（バイナリは null）。 */
   added: number | null;
   deleted: number | null;
+  /** 予測のこのファイルに適用した文字列置換。 */
+  replacement?: FileReplacement;
+  /** ファイル削除ルールの対象。 */
+  recipeDeletion?: boolean;
 }
 
 /** コミット詳細。 */
 export interface CommitDetail {
   sha: Sha;
+  /** 予測コミットへの個別編集を保存する元コミット。 */
+  origSha?: Sha;
   parents: Sha[];
   author: PersonInfo;
   committer: PersonInfo;
@@ -123,6 +145,10 @@ export interface CommitDetail {
   refs: string[];
   /** 第1親（ルートは空ツリー）との差分。 */
   files: FileChangeEntry[];
+  /** 親との差分一覧に対応する行がないファイルの文字列置換。 */
+  otherReplacements?: FileReplacement[];
+  /** 予測の親との差分に現れない削除対象。 */
+  removedFiles?: FileChangeEntry[];
 }
 
 /** 元コミットと新コミットの対応比較（docs/specs/gui-views.md 2.5.3）。 */
@@ -135,6 +161,8 @@ export interface Correspondence {
   metadata: Array<{ field: 'author' | 'committer' | 'message'; before: string; after: string }>;
   /** 書き換えによって変化したファイル（元ツリーと新ツリーの差分）。 */
   files: FileChangeEntry[];
+  /** 予測で文字列置換がヒットしたファイル。 */
+  replacements?: FileReplacement[];
 }
 
 /** 差分の片側（リポジトリ内の blob）。 */
@@ -161,6 +189,16 @@ export type FileDiff =
       oldBlob: Sha | null;
       newBlob: Sha | null;
     };
+
+/** 差分ビューに表示する本文と、検索時に使用する文字コード。 */
+export interface FileText {
+  text: string;
+  encoding: 'utf8' | 'latin1';
+}
+
+/** 読み取り専用差分ビューに渡す全文、または本文のないファイルの概要。 */
+export type FileContent =
+  { kind: 'text'; before: FileText | null; after: FileText | null } | Exclude<FileDiff, { kind: 'text' }>;
 
 /** コミットを読むリポジトリ（source: ソースミラー、output: 出力リポジトリ）。 */
 export type RepositorySide = 'source' | 'output';

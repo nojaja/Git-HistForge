@@ -27,7 +27,7 @@ const TRANSITIONS: Readonly<Record<SessionState, readonly SessionState[]>> = Obj
   PAUSED_USER: ['REPLAYING', 'ABORTED'],
   READY_TO_FINALIZE: ['FINALIZING', 'ABORTED'],
   FINALIZING: ['COMPLETED', 'FAILED'],
-  COMPLETED: [],
+  COMPLETED: ['PLANNING'],
   ABORTED: ['PLANNING'],
   FAILED: ['PLANNING', 'FINALIZING'],
 });

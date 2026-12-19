@@ -1,14 +1,16 @@
 import type {
+  DryRunProgress,
   DryRunResult,
   RecipeIssue,
   RewriteRecipe,
+  SessionState,
   SessionView,
   VerificationConfig,
   VerificationIssue,
 } from '@shared/types';
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
-import { call, errorMessage, UiError } from '../api';
+import { call, errorMessage, UiError, useApi } from '../api';
 
 /** 入力から検証までの待ち時間（ミリ秒）。 */
 const VALIDATE_DELAY_MS = 300;
@@ -32,7 +34,12 @@ export const usePlanStore = defineStore('plan', () => {
   const issues = ref<RecipeIssue[]>([]);
   const externalUpdate = ref(false);
   const dryRun = ref<DryRunResult | null>(null);
-  const dryRunning = ref(false);
+  const dryRunRequest = ref<number | null>(null);
+  const dryRunning = computed(() => dryRunRequest.value !== null);
+  const dryRunProgress = ref<DryRunProgress | null>(null);
+  const dryRunStopping = ref(false);
+  const dryRunNotice = ref<string | null>(null);
+  let nextDryRunRequest = 0;
   /** Dry-Run の後に下書きを編集した（結果が古い）。 */
   const dryRunStale = ref(false);
   const saving = ref(false);
@@ -41,11 +48,13 @@ export const usePlanStore = defineStore('plan', () => {
   const verificationDirty = ref(false);
   const verificationIssues = ref<VerificationIssue[]>([]);
   let validateTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastState: SessionState | null = null;
 
   const canStart = computed(
     () =>
       !dirty.value &&
       !verificationDirty.value &&
+      !dryRunning.value &&
       issues.value.length === 0 &&
       dryRun.value !== null &&
       !dryRunStale.value &&
@@ -60,9 +69,15 @@ export const usePlanStore = defineStore('plan', () => {
    * @param view 開いているワークスペース（閉じた場合は null）
    */
   function syncFromSession(view: SessionView | null): void {
+    const previous = lastState;
+    lastState = view?.session.state ?? null;
     if (!view) {
       reset();
       return;
+    }
+    if (lastState === 'PLANNING' && previous !== null && previous !== 'PLANNING') {
+      dryRun.value = null;
+      dryRunStale.value = false;
     }
     const saved = view.session.recipe;
     // 自身の保存による更新は保存結果で読み込むため、外部更新として扱わない
@@ -100,6 +115,8 @@ export const usePlanStore = defineStore('plan', () => {
     externalUpdate.value = false;
     dryRun.value = null;
     dryRunStale.value = false;
+    finishDryRun();
+    dryRunNotice.value = null;
     verification.value = null;
     verificationDirty.value = false;
     verificationIssues.value = [];
@@ -166,21 +183,79 @@ export const usePlanStore = defineStore('plan', () => {
    * 1. 処理名: Dry-Run の実行
    * 2. 処理概要: 下書きで影響範囲を予測する。
    * 3. 実装理由: 保存前でも影響プレビューを確認できるようにするため。
-   * @returns 完了
+   * @returns 現在の下書きの解析が成功した場合は true
    */
-  async function runDryRun(): Promise<void> {
-    if (!draft.value) return;
-    dryRunning.value = true;
+  async function runDryRun(): Promise<boolean> {
+    if (!draft.value || dryRunning.value) return false;
+    const recipe = clone(draft.value);
+    const recipeKey = JSON.stringify(recipe);
+    const requestId = ++nextDryRunRequest;
+    dryRunRequest.value = requestId;
+    dryRunProgress.value = { phase: 'preparing' };
+    dryRunNotice.value = null;
     message.value = null;
-    dryRunStale.value = false;
+    const unsubscribe = useApi().on('dryRunProgress', (event) => {
+      if (event.requestId === requestId && dryRunRequest.value === requestId) dryRunProgress.value = event.progress;
+    });
     try {
-      dryRun.value = await call('plan:dryRun', clone(draft.value));
+      const result = await call('plan:dryRun', recipe, requestId);
+      if (dryRunRequest.value !== requestId || JSON.stringify(draft.value) !== recipeKey) return false;
+      dryRun.value = result;
+      dryRunStale.value = false;
+      return true;
     } catch (error) {
-      dryRun.value = null;
-      dryRunStale.value = true;
-      message.value = errorMessage(error);
+      if (dryRunRequest.value === requestId) handleDryRunError(error);
+      return false;
     } finally {
-      dryRunning.value = false;
+      unsubscribe();
+      if (dryRunRequest.value === requestId) finishDryRun();
+    }
+  }
+
+  /**
+   * 1. 処理名: ドライラン終了表示
+   * 2. 処理概要: 実行中の進捗と停止待ちの表示を解除する。
+   * 3. 実装理由: 次の解析を開始できるようにするため。
+   */
+  function finishDryRun(): void {
+    dryRunRequest.value = null;
+    dryRunProgress.value = null;
+    dryRunStopping.value = false;
+  }
+
+  /**
+   * 1. 処理名: ドライラン中断の表示
+   * 2. 処理概要: 停止時は直近の結果を保持し、予期しない解析失敗時は結果を無効にしてエラーを表示する。
+   * 3. 実装理由: 利用者が要求した停止を解析エラーとして扱わないため。
+   * @param error ドライランの終了理由
+   */
+  function handleDryRunError(error: unknown): void {
+    if (error instanceof UiError && error.code === 'DRY_RUN_CANCELLED') {
+      dryRunNotice.value = error.message;
+      return;
+    }
+    dryRun.value = null;
+    dryRunStale.value = true;
+    message.value = errorMessage(error);
+  }
+
+  /**
+   * 1. 処理名: ドライランの停止を要求
+   * 2. 処理概要: Main に停止要求を送り、実行の終了を待つ間はボタンを無効にする。
+   * 3. 実装理由: 停止処理中に同じ解析を再開しないようにするため。
+   * @returns 停止要求の送信完了
+   */
+  async function cancelDryRun(): Promise<void> {
+    const requestId = dryRunRequest.value;
+    if (requestId === null || dryRunStopping.value) return;
+    dryRunStopping.value = true;
+    try {
+      await call('plan:cancelDryRun', requestId);
+    } catch (error) {
+      if (dryRunRequest.value === requestId) {
+        message.value = errorMessage(error);
+        dryRunStopping.value = false;
+      }
     }
   }
 
@@ -277,6 +352,9 @@ export const usePlanStore = defineStore('plan', () => {
     externalUpdate,
     dryRun,
     dryRunning,
+    dryRunProgress,
+    dryRunStopping,
+    dryRunNotice,
     dryRunStale,
     saving,
     message,
@@ -289,6 +367,7 @@ export const usePlanStore = defineStore('plan', () => {
     edit,
     validate,
     runDryRun,
+    cancelDryRun,
     save,
     reloadLatest,
     keepDraft,

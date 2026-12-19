@@ -130,7 +130,7 @@ export interface GitCliOptions {
  * 3. 実装理由: git 操作を CLI に限定し（ADR 0001）、安全な実行設定を全呼び出しで漏れなく適用するため。
  */
 export class GitCli {
-  readonly executable: string;
+  executable: string;
   private readonly baseEnv: NodeJS.ProcessEnv;
   private readonly killTree: ((pid: number) => Promise<void>) | undefined;
 
@@ -193,14 +193,16 @@ export class GitCli {
    * 3. 実装理由: 大量のオブジェクト読み出しで、プロセス起動回数を抑えるため。
    * @param args git の引数
    * @param cwd 作業ディレクトリ
+   * @param signal 停止要求
    * @returns 起動した子プロセス
    */
-  spawnPersistent(args: readonly string[], cwd: string): ChildProcessWithoutNullStreams {
+  spawnPersistent(args: readonly string[], cwd: string, signal?: AbortSignal): ChildProcessWithoutNullStreams {
     return spawn(this.executable, [...GIT_GLOBAL_ARGS, ...args], {
       cwd,
       env: this.env(),
       shell: false,
       windowsHide: true,
+      ...(signal === undefined ? {} : { signal }),
       stdio: ['pipe', 'pipe', 'pipe'],
     });
   }

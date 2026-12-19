@@ -73,6 +73,20 @@ export interface ChangedFile {
   /** 元のパス。 */
   path: string;
   kinds: ChangedFileKind[];
+  /** ファイル削除ルールの対象になった元 blob。サブモジュールは null。 */
+  deletedBlob?: Sha | null;
+  /** 文字列置換ルール適用前後のファイル。 */
+  replacement?: FileReplacement;
+}
+
+/** 文字列置換ルール適用前後のパスとオブジェクト。 */
+export interface FileReplacement {
+  oldPath: string;
+  path: string;
+  oldBlob: Sha;
+  newBlob: Sha;
+  pathRuleNumbers: number[];
+  contentRuleNumbers: number[];
 }
 
 /** 計画済みコミット（Dry-Run の予測、docs/architecture.md 3.1 の commit-map に対応）。 */
@@ -94,6 +108,8 @@ export interface PlannedCommit {
   becameNonMerge: boolean;
   signatureDropped: boolean;
   changedFiles: ChangedFile[];
+  /** ヒットした文字列置換ルールの定義番号（1始まり）。 */
+  replacementRuleNumbers?: number[];
 }
 
 /** 削除対象パスの集計。 */
@@ -124,6 +140,10 @@ export interface DryRunTotals {
   squashed: number;
 }
 
+/** ドライランの処理段階と、解析中の元コミット件数。 */
+export type DryRunProgress =
+  { phase: 'preparing' } | { phase: 'analyzing'; processed: number; total: number } | { phase: 'summarizing' };
+
 /** Dry-Run 結果（docs/specs/rewrite-rules-and-plan.md 第3節）。 */
 export interface DryRunResult {
   recipeRevision: number;
@@ -144,6 +164,8 @@ export interface DryRunResult {
 export interface PathSearchRequest {
   /** 部分一致の文字列、または glob（`*` `?` `[` `{` を含む場合。削除ルールと同じ照合）。空ならすべて。 */
   query: string;
+  /** 選択済みのファイルを大小区別して完全一致で探す。 */
+  mode?: 'exact';
   /** 返す件数の上限。 */
   limit: number;
 }

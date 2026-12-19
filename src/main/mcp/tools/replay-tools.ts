@@ -186,12 +186,13 @@ export function registerReplayTools(server: McpServer, context: ToolContext): vo
   registerTool(server, context, {
     name: 'replay_reset_to_planning',
     title: '再計画へ戻る',
-    description: 'ABORTED / FAILED から出力リポジトリを作り直して PLANNING へ戻す（confirm: true が必要）。',
+    description:
+      'ABORTED / FAILED / COMPLETED から出力リポジトリを作り直して PLANNING へ戻す（confirm: true が必要）。',
     input: { confirm: confirmSchema },
     output: sessionShape,
     kind: 'destructive',
     confirm: '出力リポジトリと確定済みのコミットを破棄して作り直します。この操作は取り消せません',
-    states: ['ABORTED', 'FAILED'],
+    states: ['ABORTED', 'FAILED', 'COMPLETED'],
     handler: () => run({ kind: 'reset' }),
   });
   registerTool(server, context, {

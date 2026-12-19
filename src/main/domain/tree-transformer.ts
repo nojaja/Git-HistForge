@@ -1,3 +1,4 @@
+import { createDeleteMatcher, validatePathPattern } from '@shared/git-glob';
 import type { DeleteRule, Sha } from '@shared/types';
 import { classifyContent } from './content-class';
 import {
@@ -9,7 +10,6 @@ import {
   TREE_MODE,
   type TreeEntry,
 } from './git-object';
-import { createDeleteMatcher, validatePathPattern } from './glob';
 import { applyReplaceRules, type CompiledReplaceRule, rulesForTarget } from './replace';
 import { findCaseCollisions, type WindowsPathProblem, windowsPathProblem } from './windows-path';
 

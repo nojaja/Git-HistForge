@@ -1,4 +1,3 @@
-import { rm } from 'node:fs/promises';
 import type {
   CommitMetadataOverride,
   CommitVerificationResult,
@@ -13,10 +12,11 @@ import type {
 import { isVerificationTarget, type StepOverride, type StepResult } from '../domain/replay-planner';
 import { collisionCandidatePath, hasConflictMarkers, isCollisionCandidate } from '../domain/verification-run';
 import type { GitCli } from '../infra/git-cli';
-import { initOutputRepository, OutputRepo, type WorktreeChange } from '../infra/output-repo';
+import { OutputRepo, type WorktreeChange } from '../infra/output-repo';
 import type { ProcessTreeKiller } from '../infra/process-tree-killer';
 import { finalizeOutput } from './finalizer';
 import { PlanError, PlanService } from './plan-service';
+import { resetReplayOutput } from './replay-reset';
 import { producesCommit, ReplayRuntime } from './replay-runtime';
 import { findMissingScripts, type VerificationOutcome, VerificationRunner } from './verification-runner';
 import type { OpenedWorkspace } from './workspace-service';
@@ -395,24 +395,19 @@ export class ReplayService {
   /**
    * 1. 処理名: リセットして再計画
    * 2. 処理概要: 出力リポジトリと commit-map.jsonl を破棄・再初期化して PLANNING へ戻す（実行ログは保持する）。
-   * 3. 実装理由: 中止・失敗したセッションをレシピから作り直すため（docs/domain.md 4.1）。
+   * 3. 実装理由: 中止・失敗・完了したセッションをレシピから作り直すため（docs/domain.md 4.1）。
    */
   async resetToPlanning(): Promise<void> {
     await this.exclusive(async () => {
-      this.expectState('ABORTED', 'FAILED');
+      this.expectState('ABORTED', 'FAILED', 'COMPLETED');
       const { git, workspace } = this.deps;
-      const { layout, store } = workspace;
+      const { store } = workspace;
       await this.closeRuntime();
-      const mirrorReady = this.session.lastError?.stage !== 'initializing';
-      if (mirrorReady) {
-        await rm(layout.outputRepo, { recursive: true, force: true });
-        await rm(layout.commitMap, { force: true });
-        await initOutputRepository(git, layout, this.session.source.defaultBranch ?? 'main');
+      if (this.session.lastError?.stage === 'initializing') {
+        await store.transition('PLANNING', { context: { mirrorReady: false } });
+        return;
       }
-      await store.transition('PLANNING', {
-        context: { mirrorReady },
-        patch: (session) => ({ ...session, replay: null, result: null, lastError: null }),
-      });
+      await resetReplayOutput(git, workspace);
     });
   }
 

@@ -16,7 +16,7 @@ import { usePlanStore } from '../../../src/renderer/stores/plan';
 import { usePreferencesStore } from '../../../src/renderer/stores/preferences';
 import { useSessionStore } from '../../../src/renderer/stores/session';
 import PlanView from '../../../src/renderer/views/PlanView.vue';
-import { createFakeApi, type FakeApi, type FakeHandlers } from '../../helpers/fake-api';
+import { createFakeApi, type FakeApi, type FakeHandlers, FakeIpcFailure } from '../../helpers/fake-api';
 import { sessionView } from '../../helpers/session-view';
 
 const SHA_A = 'a'.repeat(40);
@@ -164,6 +164,51 @@ function refLabels(wrapper: Awaited<ReturnType<typeof mountPlan>>): string[] {
 describe('Plan 画面の補助機能', () => {
   beforeEach(() => setActivePinia(createPinia()));
   afterEach(() => setApi(null));
+
+  it('ドライラン解析が成功すると予測グラフを単独表示する', async () => {
+    installApi({ 'plan:dryRun': () => dryRunResult([]) });
+    const wrapper = await mountPlan();
+    const source = '[aria-label="編集元"]';
+    const prediction = '[aria-label="予測"]';
+    expect(wrapper.find(source).exists()).toBe(true);
+    await wrapper.get('[data-testid="dry-run"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.find(source).exists()).toBe(false);
+    expect(wrapper.find(prediction).exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it('ドライランの進捗を表示し、停止を要求すると新しい解析を開始できる', async () => {
+    let rejectDryRun: ((reason: Error) => void) | undefined;
+    const pending = new Promise<DryRunResult>((_resolve, reject) => {
+      rejectDryRun = reject;
+    });
+    const api = installApi({
+      'plan:dryRun': () => pending,
+      'plan:cancelDryRun': () => undefined,
+    });
+    const wrapper = await mountPlan();
+    const start = wrapper.get<HTMLButtonElement>('[data-testid="dry-run"]');
+    await start.trigger('click');
+    expect(start.element.disabled).toBe(true);
+    const requestId = api.calls.find(({ channel }) => channel === 'plan:dryRun')?.args[1] as number;
+    api.emit('dryRunProgress', { requestId, progress: { phase: 'analyzing', processed: 2, total: 7 } });
+    await flushPromises();
+    const bar = wrapper.get<HTMLProgressElement>('progress');
+    expect([bar.element.value, bar.element.max]).toEqual([2, 7]);
+    expect(wrapper.text()).toContain('2 / 7');
+    await wrapper.get('[data-testid="cancel-dry-run"]').trigger('click');
+    expect(api.calls).toContainEqual({ channel: 'plan:cancelDryRun', args: [requestId] });
+    expect(wrapper.text()).toContain('解析を停止中…');
+    expect(start.element.disabled).toBe(true);
+    rejectDryRun?.(new FakeIpcFailure({ code: 'DRY_RUN_CANCELLED', message: 'ドライランを停止しました' }));
+    await flushPromises();
+    expect(wrapper.text()).toContain('ドライランを停止しました');
+    expect(wrapper.find('progress').exists()).toBe(false);
+    expect(start.element.disabled).toBe(false);
+    expect(wrapper.find('[aria-label="編集元"]').exists()).toBe(true);
+    wrapper.unmount();
+  });
 
   it('影響列に Dry-Run の結果（直接・波及・ドロップ・統合）を表示する', async () => {
     installApi();

@@ -1,4 +1,4 @@
-import type { ChangeBadge, ExecutionLogRecord, SessionState } from '@shared/types';
+import { type ChangeBadge, type ExecutionLogRecord, REPLACEMENT_BADGE_LABEL, type SessionState } from '@shared/types';
 
 /** 状態の表示名。 */
 export const STATE_LABELS: Readonly<Record<SessionState, string>> = {
@@ -18,16 +18,28 @@ export const STATE_LABELS: Readonly<Record<SessionState, string>> = {
 
 /** 差分バッジの表示名。 */
 export const BADGE_LABELS: Readonly<Record<ChangeBadge, string>> = {
-  deletions: '削除',
+  replacement: REPLACEMENT_BADGE_LABEL,
+  deletions: 'ファイル削除',
   paths: 'パス',
   content: '本文',
   metadata: 'メタデータ',
+  edited: 'メタデータ編集',
   parents: '親',
   squash: '統合',
   dropped: 'ドロップ',
   non_merge: '非マージ化',
   manual: '手動修正',
 };
+
+/**
+ * 置換バッジにルールの定義番号を添える。
+ * @param label バッジ名
+ * @param numbers 定義番号
+ * @returns 表示ラベル
+ */
+export function ruleBadgeLabel(label: string, numbers?: readonly number[]): string {
+  return numbers?.length ? `${label} ${numbers.map((number) => `#${number}`).join(', ')}` : label;
+}
 
 /**
  * 1. 処理名: 短縮 SHA
@@ -42,7 +54,7 @@ export function shortSha(sha: string | null | undefined): string {
 
 /**
  * 1. 処理名: UNIX 秒の表示
- * 2. 処理概要: UNIX 秒を `YYYY-MM-DD HH:mm` 形式（ローカル時刻）にする。
+ * 2. 処理概要: UNIX 秒を `YYYY/MM/DD HH:mm:ss` 形式（ローカル時刻）にする。
  * 3. 実装理由: 履歴グラフの日時列を一定の幅で表示するため。
  * @param seconds UNIX 秒
  * @returns 表示文字列
@@ -51,7 +63,7 @@ export function formatTime(seconds: number | null): string {
   if (seconds === null || !Number.isFinite(seconds)) return '';
   const date = new Date(seconds * 1000);
   const pad = (value: number): string => String(value).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 /** ログ1件の表示。 */

@@ -41,11 +41,17 @@ const emit: EmitEvent = (name, payload) => {
  * 3. 実装理由: Electron に依存する部品（userData・shell）をここだけに閉じ込めるため。
  * @returns アプリ操作の入口と環境検出
  */
-function createController(): { controller: AppController; environment: ReturnType<typeof createEnvironmentService> } {
+function createController(): {
+  controller: AppController;
+  environment: ReturnType<typeof createEnvironmentService>;
+  settingsReady: Promise<void>;
+} {
   const killer = createProcessTreeKiller();
   const git = new GitCli({ killTree: (pid) => killer.kill(pid) });
   const userData = app.getPath('userData');
-  const environment = createEnvironmentService({ probeGitVersion: () => probeGitVersion() });
+  const environment = createEnvironmentService({
+    probeGitVersion: () => probeGitVersion({ gitExecutable: git.executable }),
+  });
   const recent = new RecentWorkspaces(join(userData, 'recent-workspaces.json'));
   const externalTools = new SettingsFile(join(userData, 'external-tools.json'), normalizeExternalToolSettings);
   const now = (): Date => new Date();
@@ -76,7 +82,13 @@ function createController(): { controller: AppController; environment: ReturnTyp
     uiPreferences: new SettingsFile(join(userData, 'ui-preferences.json'), normalizeUiPreferences),
     emit,
   });
-  return { controller, environment };
+  const settingsReady = externalTools.read().then(
+    (settings) => {
+      git.executable = settings.gitExecutable ?? 'git';
+    },
+    () => undefined,
+  );
+  return { controller, environment, settingsReady };
 }
 
 /**
@@ -171,7 +183,7 @@ function createMainWindow(): BrowserWindow {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  const { controller, environment } = createController();
+  const { controller, environment, settingsReady } = createController();
   const mcp = createMcpManager(controller, environment);
 
   app.on('second-instance', () => {
@@ -179,7 +191,8 @@ if (!app.requestSingleInstanceLock()) {
     mainWindow?.focus();
   });
 
-  void app.whenReady().then(() => {
+  void app.whenReady().then(async () => {
+    await settingsReady;
     registerIpcHandlers(
       ipcMain,
       createIpcHandlers({
