@@ -60,14 +60,29 @@ describe('UI/UX 改善仕様（docs/specs/gui-views.md）', () => {
     vi.unstubAllGlobals();
   });
 
-  it('App: ヘッダーに4ステップのワークフローインジケータを表示する', async () => {
+  it('App: ヘッダーが6ページ目モックのデザイン（ブランドアイコン・パス2行・接続線付き4ステップ・歯車付き設定ボタン）を再現する', async () => {
     setupApi();
+    useSessionStore().view = sessionView({ state: 'PLANNING' });
     const wrapper = mount(App);
     await flush();
+
+    const brandIcon = wrapper.find('[data-testid="brand-icon"]');
+    expect(brandIcon.exists()).toBe(true);
+    expect(brandIcon.element.tagName).toBe('IMG');
+    expect(brandIcon.attributes('src')).toBeTruthy();
+    expect(wrapper.find('[data-testid="workspace-folder-icon"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="workspace-root"]').text()).toBe('/ws');
+
     const stepper = wrapper.find('[data-testid="workflow-stepper"]');
     expect(stepper.exists()).toBe(true);
-    expect(stepper.findAll('[data-testid^="step-"]')).toHaveLength(4);
-    expect(stepper.find('[data-testid="step-start"]').classes()).toContain('active');
+    expect(stepper.findAll('.step-item')).toHaveLength(4);
+    expect(stepper.findAll('[data-testid="step-connector"]')).toHaveLength(3);
+    expect(stepper.find('[data-testid="step-start"]').classes()).toContain('done');
+    expect(stepper.find('[data-testid="step-start"] [data-testid="step-done-icon"]').exists()).toBe(true);
+    expect(stepper.find('[data-testid="step-plan"]').classes()).toContain('active');
+    expect(stepper.find('[data-testid="step-replay"] [data-testid="step-pending-icon"]').exists()).toBe(true);
+
+    expect(wrapper.find('[data-testid="open-settings"] [data-testid="settings-icon"]').exists()).toBe(true);
   });
 
   it('StartView: 非破壊案内・作成先パスプレビュー・前回保存先補完・COMPLETED削除ボタンを備える', async () => {

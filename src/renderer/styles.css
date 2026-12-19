@@ -129,35 +129,12 @@ textarea:focus {
   height: 100%;
 }
 
-.app-header {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  padding: 8px 14px;
-  border-bottom: 1px solid var(--border-default);
-  background: var(--bg-surface);
-}
-
-.app-header .workspace {
-  font-family: Consolas, monospace;
-  font-size: 12px;
-  color: var(--text-secondary);
-  max-width: 240px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .app-header .notice {
   color: var(--warning-fg);
   background: var(--warning-bg);
   padding: 2px 8px;
   border-radius: var(--radius-sm);
   font-size: 12px;
-}
-
-.app-header .spacer {
-  flex: 1;
 }
 
 .app-main {

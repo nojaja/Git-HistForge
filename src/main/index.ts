@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { APP_EVENT_CHANNEL, type AppEventMessage } from '@shared/ipc';
@@ -141,12 +142,24 @@ function confirmCloseWhileBusy(window: BrowserWindow, controller: AppController)
 }
 
 /**
+ * 1. 処理名: アプリアイコンの解決
+ * 2. 処理概要: バンドル済みのアプリアイコン（build/icon.png）が存在すればそのパスを返す。
+ * 3. 実装理由: 開発時・パッケージ後の双方でウィンドウおよびタスクバーのアイコンを表示するため。
+ * @returns アイコンパス（存在しない場合は undefined）
+ */
+function resolveAppIcon(): string | undefined {
+  const iconPath = join(__dirname, '../../build/icon.png');
+  return existsSync(iconPath) ? iconPath : undefined;
+}
+
+/**
  * 1. 処理名: メインウィンドウ生成
  * 2. 処理概要: セキュリティ設定と外部遷移制限を適用した Electron メインウィンドウを生成・表示する。
  * 3. 実装理由: ContextIsolation / Sandbox を有効化し、外部連携を専用ランチャーに限定するため。
  * @returns 生成した BrowserWindow インスタンス
  */
 function createMainWindow(): BrowserWindow {
+  const icon = resolveAppIcon();
   const window = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -154,6 +167,7 @@ function createMainWindow(): BrowserWindow {
     minHeight: 640,
     show: false,
     title: 'Git-HistForge',
+    ...(icon ? { icon } : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
