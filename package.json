@@ -29,7 +29,7 @@
     "test:ci": "vitest run --coverage",
     "test:unit": "vitest run --project unit --project renderer",
     "test:integration": "vitest run --project integration",
-    "test:mutation": "mutator --since HEAD",
+    "test:mutation": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/sandbox/run-mutator-sandbox.ps1",
     "audit:deps": "npm audit --audit-level=moderate",
     "docs": "node scripts/generate-docs.mjs",
     "qa": "node scripts/qa_runner.mjs",

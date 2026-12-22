@@ -172,6 +172,8 @@ release/
 # 品質ベースライン用キャッシュ・一時出力
 .cache/
 .mutator/
+# Windows Sandbox でのミューテーションテストの受け渡し領域（scripts/sandbox/）
+.sandbox/
 docs/typedoc-md/*
 
 # Claude Code skills (junction to .agents/skills)

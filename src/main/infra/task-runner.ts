@@ -48,7 +48,12 @@ export interface TaskRunOptions {
   signal?: AbortSignal | undefined;
   /** 出力を行単位で受け取る。 */
   onOutput: (stream: 'stdout' | 'stderr', text: string) => void;
+  /** プロセスの終了後、出力が閉じるのを待つ上限（ミリ秒）。既定 3000。 */
+  closeGraceMs?: number | undefined;
 }
+
+/** プロセスの終了後、出力が閉じるのを待つ既定の上限（ミリ秒）。 */
+const DEFAULT_CLOSE_GRACE_MS = 3000;
 
 /** タスク実行の結果（docs/architecture.md 3.1 の run_end）。 */
 export interface TaskRunResult {
@@ -107,8 +112,10 @@ class LineSplitter {
 /**
  * 1. 処理名: 検証タスクの実行
  * 2. 処理概要: 選択シェルでコマンド行を実行し、出力を行単位で通知する。タイムアウト・中断時は
- *    プロセスツリー全体を終了させる。
- * 3. 実装理由: 子・孫プロセスの残留や Windows のファイルロックを防ぐため（docs/specs/verification-tasks.md 第5節）。
+ *    プロセスツリー全体を終了させる。プロセスの終了後も出力が閉じない（残った孫プロセスが出力を掴んでいる）
+ *    場合は、上限時間の後に残りのツリーを終了させ、出力を閉じて結果を返す。
+ * 3. 実装理由: 子・孫プロセスの残留や Windows のファイルロックを防ぎ、残留があっても検証が止まらないようにするため
+ *    （docs/specs/verification-tasks.md 第5節）。
  * @param options 実行の指定
  * @param killer プロセスツリーの終了処理
  * @param platform 実行中の OS
@@ -134,8 +141,12 @@ export function runTask(
     const stderr = new LineSplitter((text) => options.onOutput('stderr', text));
     let timedOut = false;
     let killedByUser = false;
+    let settled = false;
+    let closeTimer: NodeJS.Timeout | undefined;
+    const killTree = (): Promise<void> =>
+      child.pid === undefined ? Promise.resolve() : killer.kill(child.pid, { startedAtMs: started });
     const kill = (): void => {
-      if (child.pid !== undefined) killer.kill(child.pid).catch(() => child.kill('SIGKILL'));
+      killTree().catch(() => child.kill('SIGKILL'));
     };
     const timer =
       options.timeoutMs === null
@@ -153,15 +164,32 @@ export function runTask(
     child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk));
     child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk));
     const finish = (result: Omit<TaskRunResult, 'durationMs' | 'timedOut' | 'killedByUser'>): void => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      clearTimeout(closeTimer);
       options.signal?.removeEventListener('abort', onAbort);
       resolve({ ...result, timedOut, killedByUser, durationMs: Date.now() - started });
     };
-    child.on('error', (error) => finish({ exitCode: null, signal: null, spawnError: error.message }));
-    child.on('close', (exitCode, signal) => {
+    const finishWithOutput = (exitCode: number | null, signal: NodeJS.Signals | null): void => {
+      if (settled) return;
       stdout.end();
       stderr.end();
       finish({ exitCode, signal, spawnError: null });
+    };
+    child.on('error', (error) => finish({ exitCode: null, signal: null, spawnError: error.message }));
+    child.on('exit', (exitCode, signal) => {
+      // 出力を掴んだ孫プロセスが残ると close が来ない。上限時間の後に残りを終了させ、出力を閉じて返す。
+      closeTimer = setTimeout(() => {
+        void killTree()
+          .catch(() => undefined)
+          .then(() => {
+            child.stdout.destroy();
+            child.stderr.destroy();
+            finishWithOutput(exitCode, signal);
+          });
+      }, options.closeGraceMs ?? DEFAULT_CLOSE_GRACE_MS);
     });
+    child.on('close', (exitCode, signal) => finishWithOutput(exitCode, signal));
   });
 }

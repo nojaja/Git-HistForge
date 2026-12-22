@@ -180,7 +180,7 @@ type SessionState = 'INITIALIZING' | 'PLANNING' | 'REPLAYING' | 'VERIFYING'
 - **Main - Domain (`src/main/domain/`)**: 純粋関数群（文字列/正規表現置換、globマッチング、DAGトポロジカルソート、Squash検証、状態マシン、履歴グラフのレーン割り当てと比較の行揃え）。Electron API非依存でユニットテスト可能とする。
 - **Main - Infrastructure (`src/main/infra/`)**:
   - `GitCli`: `git` コマンドのラッパー（UTF-8固定、`core.quotepath=false`、引数配列渡しによるシェルインジェクション防止）。大量のオブジェクト読み出しは常駐 `git cat-file --batch` プロセスで行い、プロセス起動回数を抑える。
-  - `ProcessTreeKiller`: Windows（`taskkill /T /F`）およびPOSIX（プロセスグループ `-pid` への `SIGTERM`/`SIGKILL`）を抽象化した子プロセスツリー終了機構。
+  - `ProcessTreeKiller`: Windows（`taskkill /T /F`）およびPOSIX（プロセスグループ `-pid` への `SIGTERM`/`SIGKILL`）を抽象化した子プロセスツリー終了機構。 Windows では、終了と同時に起動中だった孫プロセスが `taskkill` の列挙から漏れて孤児になることがあるため、ルートの起動時刻を受け取った場合は、プロセス一覧（PID・親 PID・起動時刻）から「終了させたプロセスを親に持ち、それより後に起動したプロセス」を子孫まで辿って追加で終了させる（PID の再利用は起動時刻で見分ける）。
   - `ExternalLauncher`: 作業リポジトリまたは対象フォルダをOS既定ファイラー／外部エディタ／ターミナルで開く機能。ターミナルの既定の候補（Windows: `wt.exe` → `cmd.exe`、Linux: `x-terminal-emulator`）は `platform` を注入して選ぶ（`docs/specs/gui-views.md` 2.7）。
 
 ## 5. ソースコードディレクトリ構成
@@ -229,7 +229,7 @@ git-histforge/
 - **出力リポジトリの初期設定**（`git init` 直後にローカル設定として書き込み、system / global 設定を上書きする）: `core.autocrlf=false`, `core.safecrlf=false`, `core.longpaths=true`（Windows）, `gc.auto=0`（リプレイ中の自動 gc 抑止）, `advice.detachedHead=false`, `core.hooksPath`（出力リポジトリの `.git/histforge-empty-hooks`（相対パスで設定）に空ディレクトリを作成して指定し、global 設定の hook がチェックアウト時に実行されないようにする）。最終化で `gc.auto` 設定は削除する。
 - **ソースミラーからのオブジェクト取り込み**: `git fetch <.source-mirror の絶対パス> +refs/*:refs/histforge/orig/*` を用い、`remote` 設定は作成しない。最終化時の除去手順は `docs/domain.md` 3.5節に従う。
 - **オブジェクト書き込み**: blob・tree・commit は一時ファイルを介して、種別ごとの常駐 `git hash-object -t <type> -w --no-filters --stdin-paths` で書き込む。tree は `--literally` を付ける。commit の常駐プロセスが失敗した場合は `--stdin` で単発実行し、Git がエラーを返したら `--literally` を付けて再試行する。tag も同じ単発の書き込みを使う。リプレイでは事前に計算した ID と書き込み結果を照合してからコミットを確定する（[ADR 0006](adr/0006-persistent-commit-writer.md)）。
-- **プロセス終了**: タイムアウト・ユーザー中断時に孫プロセス（`npm` 配下のテストランナー等）が残留しないよう、`ProcessTreeKiller` を通じてツリーごと終了させる。
+- **プロセス終了**: タイムアウト・ユーザー中断時に孫プロセス（`npm` 配下のテストランナー等）が残留しないよう、`ProcessTreeKiller` を通じてツリーごと終了させる。 検証タスクは、プロセスの終了後も出力が閉じない（残った孫プロセスが出力パイプを掴んでいる）場合、上限時間（既定 3 秒）の後に残りのツリーを終了させ、出力を閉じて結果を返す。これにより、孫プロセスの残留で検証が止まり続けることはない。
 
 ## 8. 履歴グラフ表示の処理方式
 

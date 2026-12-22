@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import type { ShellKind } from '@shared/types';
 import { describe, expect, it } from 'vitest';
 import { createProcessTreeKiller } from '../../src/main/infra/process-tree-killer';
@@ -9,10 +10,61 @@ const SHELL: ShellKind = process.platform === 'win32' ? 'cmd' : 'sh';
 const NODE = `"${process.execPath}"`;
 const HANG = `${NODE} -e "setInterval(() => {}, 1000)"`;
 
+/** PowerShell を対話なし・プロファイルなしで起動する引数。 */
+const POWERSHELL_BATCH_ARGS = ['-NoProfile', '-NonInteractive'] as const;
+
+/** コマンド行に印を含む node プロセスの PID を返す（このテストが起動したものだけを見分けるため）。 */
+function markedPids(marker: string): number[] {
+  const out =
+    process.platform === 'win32'
+      ? execFileSync(
+          'powershell.exe',
+          [
+            ...POWERSHELL_BATCH_ARGS,
+            '-Command',
+            `Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*${marker}*' } | ForEach-Object { $_.ProcessId }`,
+          ],
+          { encoding: 'utf8' },
+        )
+      : execFileSync('ps', ['-eo', 'pid=,args='], { encoding: 'utf8' })
+          .split('\n')
+          .filter((line) => line.includes(marker))
+          .map((line) => line.trim().split(/\s+/)[0])
+          .join('\n');
+  return out
+    .split(/\r?\n/)
+    .map((line) => Number(line.trim()))
+    .filter((pid) => Number.isInteger(pid) && pid > 0);
+}
+
+/** 印を含むプロセスの数。 */
+const countMarked = (marker: string): number => markedPids(marker).length;
+
+/** 印を含むプロセスを終了させる（テストが失敗した場合の後片付け）。 */
+function killMarked(marker: string): void {
+  for (const pid of markedPids(marker)) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // 既に終了している
+    }
+  }
+}
+
+/** 条件が満たされるまで待つ（タイムアウトで false）。 */
+async function waitUntil(predicate: () => boolean, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  return predicate();
+}
+
 /** タスクを実行し、出力を集める。 */
 async function run(
   command: string,
-  extra: { timeoutMs?: number | null; signal?: AbortSignal; env?: NodeJS.ProcessEnv } = {},
+  extra: { timeoutMs?: number | null; signal?: AbortSignal; env?: NodeJS.ProcessEnv; closeGraceMs?: number } = {},
 ) {
   const temp = await createTempDir('histforge-task-');
   const output: Array<[string, string]> = [];
@@ -25,6 +77,7 @@ async function run(
         env: { ...process.env, ...extra.env },
         timeoutMs: extra.timeoutMs ?? null,
         signal: extra.signal,
+        closeGraceMs: extra.closeGraceMs,
         onOutput: (stream, text) => output.push([stream, text]),
       },
       killer,
@@ -42,14 +95,14 @@ describe('shellInvocation（シェルの起動方法）', () => {
       'powershell',
       'win32',
       'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', 'echo 1'],
+      [...POWERSHELL_BATCH_ARGS, '-ExecutionPolicy', 'Bypass', '-Command', 'echo 1'],
       false,
     ],
     [
       'powershell',
       'linux',
       'pwsh',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', 'echo 1'],
+      [...POWERSHELL_BATCH_ARGS, '-ExecutionPolicy', 'Bypass', '-Command', 'echo 1'],
       false,
     ],
     ['bash', 'linux', 'bash', ['-c', 'echo 1'], false],
@@ -92,6 +145,39 @@ describe('runTask（検証タスクの実行）', () => {
     const { result } = await run(HANG, { signal: controller.signal });
     expect(result.killedByUser).toBe(true);
   }, 20_000);
+
+  it('中断が孫プロセスの起動と重なっても、結果を返し孫プロセスを残さない', async () => {
+    const marker = `histforge-abort-race-${process.pid}-${Date.now()}`;
+    const delays = [0, 5, 10, 20, 30, 50, 75, 100];
+    try {
+      const results = await Promise.all(
+        delays.map(async (delay) => {
+          const controller = new AbortController();
+          setTimeout(() => controller.abort(), delay);
+          return (await run(`${HANG} ${marker}`, { signal: controller.signal, closeGraceMs: 500 })).result;
+        }),
+      );
+      expect(results.every((result) => result.killedByUser)).toBe(true);
+      expect(await waitUntil(() => countMarked(marker) === 0, 10_000)).toBe(true);
+    } finally {
+      killMarked(marker);
+    }
+  }, 60_000);
+
+  it.runIf(process.platform === 'win32')(
+    'シェルの終了後も出力を掴む孫プロセスが残る場合は、それを終了させて結果を返す',
+    async () => {
+      const marker = `histforge-orphan-${process.pid}-${Date.now()}`;
+      try {
+        const { result } = await run(`start "" /b ${HANG} ${marker}`, { closeGraceMs: 500 });
+        expect(result).toMatchObject({ exitCode: 0, timedOut: false, killedByUser: false, spawnError: null });
+        expect(await waitUntil(() => countMarked(marker) === 0, 10_000)).toBe(true);
+      } finally {
+        killMarked(marker);
+      }
+    },
+    30_000,
+  );
 
   it('シェルを起動できない場合は理由を返す', async () => {
     const temp = await createTempDir('histforge-task-');

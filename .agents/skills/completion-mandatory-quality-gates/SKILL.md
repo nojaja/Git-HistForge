@@ -33,6 +33,7 @@ description: 作業完了時に品質ゲート(npm run qa)を設定変更・除�
 
 ### 単独実行・追加確認項目
 - **`npm run test:mutation`**: `@mizchi/mutator` による差分ミューテーションテスト（`mutator.config.ts` 標準閾値 `high: 100, low: 100, break: 100`）。長時間かかるため `qa` / `qa:ci` には含めず、**ユーザーに提案して了承された場合、またはユーザー指示時のみ**単独実行する。
+  - 本プロジェクトでは変異したコードが子プロセス・ネットワーク・ファイル削除に触れるため、`npm run test:mutation` は **Windows Sandbox 内で隔離実行**する（Sandbox なしで mutator を直接実行しない）。既定は全パートの `--since HEAD`。時間がかかるため `--part <名前>`（`scripts/sandbox/mutation-sandbox.json`）でフォルダ単位に分けて実行でき、キャッシュにより再実行や中断後の再開は続きから行われる。仕組みと注意点は [`scripts/sandbox/README.md`](../../../scripts/sandbox/README.md)。
 - **依存関係健全性**: パッケージ追加・更新・クリーンインストール確認時は `npm install --ignore-scripts` を実行し、`found X vulnerabilities` および `deprecated` 警告が解消されていることを確認する（CI 除外）。
 
 ## 運用ルール・禁止事項

@@ -23,7 +23,7 @@ Node.js（TypeScript）プロジェクトにおける **テスト・静的解析
 
 ### ミューテーションテスト（`@mizchi/mutator`）
 - テストのバグ検出力を検証するため、`mutator.config.ts`（標準閾値 `thresholds: { high: 100, low: 100, break: 100 }`）および `vitest.mutator.config.ts`（タイムアウト 120000ms 既定、Jest は同趣旨の `jestConfig`）を配置し、`.gitignore` に `.mutator/` を含める。
-- 差分駆動（`mutator --since HEAD` / `npm run test:mutation`）で実行するが、長時間かかるため `qa` / `qa:ci` には含めず、**ユーザー了承時または指示時のみ**単独実行する。
+- 差分駆動（`npm run test:mutation`。本プロジェクトでは Windows Sandbox 内で全パートを `--since HEAD` で実行する。詳細は `scripts/sandbox/README.md`）で実行するが、長時間かかるため `qa` / `qa:ci` には含めず、**ユーザー了承時または指示時のみ**単独実行する。
 
 ### 静的解析・重複検出
 - **TypeScript**: `tsc --noEmit` で型エラーゼロ（`tsconfig.json` に `"incremental": true`, `"tsBuildInfoFile": ".cache/tsconfig.tsbuildinfo"` を設定し 2 回目以降を高速化）。

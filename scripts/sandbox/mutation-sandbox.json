@@ -1,0 +1,32 @@
+{
+  "$comment": "Windows Sandbox でのミューテーションテスト（scripts/sandbox/）の設定。各項目の意味は scripts/sandbox/README.md を参照。parts を変えたら node scripts/sandbox/check-mutation-parts.mjs で検証する。ルートの tsconfig.json は files が空の参照専用のため、パートごとに型チェック用の tsconfig を指定する。",
+  "defaultMutatorArgs": ["--since", "HEAD"],
+  "mutatorCli": "node_modules/@mizchi/mutator/dist/cli.js",
+  "copyExcludeDirs": ["out", "release", "coverage", ".cache"],
+  "nodeModulesExclude": ["node_modules/electron/dist"],
+  "isolatedGitConfig": [
+    "[safe]",
+    "\tdirectory = *",
+    "[user]",
+    "\tname = Sandbox Tester",
+    "\temail = sandbox@example.com"
+  ],
+  "testEnv": { "CI": "1" },
+  "memoryMB": 16384,
+  "timeoutMin": 720,
+  "syncIntervalSec": 60,
+  "coverageCheck": {
+    "include": ["src/**/*.{ts,tsx,js,jsx}"],
+    "exclude": ["src/**/*.d.ts", "src/**/*.test.{ts,tsx}", "src/**/*.spec.{ts,tsx}"]
+  },
+  "parts": {
+    "main-domain": { "include": ["src/main/domain/**/*.ts"], "tsconfig": "tsconfig.node.json" },
+    "main-infra": { "include": ["src/main/infra/**/*.ts"], "tsconfig": "tsconfig.node.json" },
+    "main-services": { "include": ["src/main/services/**/*.ts"], "tsconfig": "tsconfig.node.json" },
+    "main-mcp": { "include": ["src/main/mcp/**/*.ts"], "tsconfig": "tsconfig.node.json" },
+    "main-entry": { "include": ["src/main/*.ts", "src/main/ipc/**/*.ts"], "tsconfig": "tsconfig.node.json" },
+    "preload": { "include": ["src/preload/**/*.ts"], "tsconfig": "tsconfig.node.json" },
+    "renderer": { "include": ["src/renderer/**/*.ts"], "tsconfig": "tsconfig.web.json" },
+    "shared": { "include": ["src/shared/**/*.ts"], "tsconfig": "tsconfig.node.json" }
+  }
+}
