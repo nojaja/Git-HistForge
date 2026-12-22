@@ -79,7 +79,7 @@
 
 | ツール | 主な入力 | 出力・動作 |
 |---|---|---|
-| `plan_dry_run` | なし | Dry-Run の集計（影響コミット数、ルール別ヒット件数、ドロップ予定、縮退マージ・警告一覧）。Plan 画面の影響プレビューと同じ内容 |
+| `plan_dry_run` | なし | Dry-Run の集計（影響コミット数、ルール別ヒット件数、ドロップ予定、縮退マージ・警告一覧）。保存済みの履歴統合がある場合、ルール別ヒット件数と削除対象には追加編集元の対象範囲も含める。コミット数と予測の参照マップは主編集元の集計 |
 | `plan_search_paths` | `query?`, `limit?`（既定 100、最大 1000） | 元の履歴（全ブランチ・削除済みを含む）に現れたファイルパスの検索。`query` は部分一致（大小区別なし）または glob（`*` `?` `[]` `{}` を含む場合）、空ならすべて。`{ paths, total, truncated }` を返す。不正な glob は `INVALID_ARGUMENT`。Plan 画面のファイル削除タブの検索と同じ内容 |
 | `plan_get_affected_commits` | `offset`, `limit`, `filter?` | 影響を受けるコミットの一覧（範囲指定）。`filter` は `affected`（既定: 変更・ドロップ・Squash の対象）/ `all` / `direct`（ルールが直接ヒット）/ `propagated`（親の書き換えのみで変わる）/ `dropped` / `squashed` |
 

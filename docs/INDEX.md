@@ -23,8 +23,8 @@
 
 ### 機能仕様書 (`specs/`)
 
-- [specs/workspace-and-session.md](specs/workspace-and-session.md) — 入力URI取得・ワークスペース生成・セッション永続化・中断再開・完了処理仕様
-- [specs/rewrite-rules-and-plan.md](specs/rewrite-rules-and-plan.md) — 文字列/パス置換・ファイル削除・連続2コミットSquash・個別メタデータ編集・事前プレビュー仕様
+- [specs/workspace-and-session.md](specs/workspace-and-session.md) — 入力URI取得・ワークスペース生成・追加編集元の登録と削除・セッション永続化・中断再開・完了処理仕様
+- [specs/rewrite-rules-and-plan.md](specs/rewrite-rules-and-plan.md) — 文字列/パス置換・ファイル削除・連続2コミットSquash・個別メタデータ編集・複数編集元の履歴統合・事前プレビュー仕様
 - [specs/replay-and-intervention.md](specs/replay-and-intervention.md) — 全ブランチDAG逐次リプレイ・コンフリクト停止・外部エディタ修正・再コミット・タグ付け替え仕様
 - [specs/verification-tasks.md](specs/verification-tasks.md) — リポジトリ内/外（`workspace/script/*`）検証タスク実行・4モード制御・一時ファイル汚染防止・プロセス制御仕様
 - [specs/gui-views.md](specs/gui-views.md) — GUI画面構成・各画面の振る舞い・履歴グラフ/履歴比較・MCP接続設定・操作制約・ユーザー通知仕様

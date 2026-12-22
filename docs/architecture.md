@@ -70,6 +70,8 @@ flowchart TB
 ├── <repo-name>/              # 編集・再構築後の出力リポジトリ（origin未設定）
 ├── script/                   # リポジトリ外検証用のスクリプト・コマンド配置先
 ├── .source-mirror/           # 入力リポジトリの読み取り専用 bare clone（解析・リプレイ元）
+├── .source-mirrors/          # 追加編集元の独立した読み取り専用 bare clone（ID ごと）
+├── .integration-plans/      # 履歴統合の作業領域
 ├── session.json              # 入力URI・ブランチ選択・編集レシピ・タスク設定・現在状態
 ├── commit-map.jsonl          # 1コミット完了ごとの追記ログ（oldSha -> newSha, status等）
 └── execution-log.jsonl       # gitコマンド・検証タスクの標準出力/エラー追記ログ
@@ -112,6 +114,9 @@ type SessionState = 'INITIALIZING' | 'PLANNING' | 'REPLAYING' | 'VERIFYING'
 | `replay` | `ReplayProgress \| null` | `recipeRevision`（開始時固定）、`totalCommits`、`confirmedCount`、開始・終了時刻、`current`（処理中コミット文脈: `origSha`, `replayIndex`, `phase: 'building' \| 'committed' \| 'verifying'`, `newSha`, `expectedHead`, `squashGroup`, `verifyAttempt`, `manual`（手動修正の `{ tree, edit, conflictResolved }` または `null`））、`pause`（`reason: 'conflict' \| 'verify_failed' \| 'user'` の判別ユニオン。`conflict` はパス衝突の内訳 `collisions` を持つ） |
 | `result` | `CompletionSummary \| null` | 完了時のみ。前後コミット数・ドロップ数・統合数・手動修正数・非マージ化数・付け替えタグ数・検証実行/スキップ数、`firstChangedCommits`、`refMap`（`{ ref, from, to }[]`）、`purgeVerified`、`remoteVerifiedEmpty` |
 | `lastError` | `SessionError \| null` | `code`, `message`, `stderr?`, `stage?: 'initializing' \| 'finalizing'`（`FAILED` へ遷移した段階）, `at` |
+| `additionalSources?` | `IntegrationSource[]` | 追加編集元の ID、表示名、登録時点のブランチ先端。元のローカルパスは登録情報に含めない |
+| `historyIntegration?` | `SavedHistoryIntegration` | 統合の ID、追加編集元 ID を含む接続設定、保存した範囲先端、旧方式の出力完了フラグ |
+| `replay.integrationRefs?` | `RefMapEntry[]` | リプレイで確定した統合ブランチの参照マップ。通常の最終化が参照する |
 
 #### `commit-map.jsonl`（`CommitMapRecord`, 1行1件）
 
@@ -167,7 +172,8 @@ type SessionState = 'INITIALIZING' | 'PLANNING' | 'REPLAYING' | 'VERIFYING'
   - `AppController`: 画面（IPC）から呼ぶ操作の窓口。開いているワークスペースを1つ保持し、ワークスペースごとの `PlanService` / `ReplayService` / `HistoryService` を組み立てる。`SessionStore` と `ExecutionLogger` の変更を購読してイベントとして通知し、Dry-Run の結果をレシピ単位でキャッシュする。取り込み中・リプレイ実行中の切り替えは `BUSY` で拒否する。アプリ単位の設定ファイル（3.2節）の読み書きもここで行う。変更系の操作は `OperationQueue`（第9節）で直列化し、IPC と MCP の両方がこれを通る。リプレイ操作は `ReplayCommand`（`start` / `resume` / `retry` / `rerun` / `skip` / `resolve` / `recoverHead` / `abort` / `reset` / `finalize`）として受け、完了まで待つ `runReplay`（GUI）と開始時点で戻る `startReplay`（MCP）を提供する。
   - `WorkspaceService`: ワークスペース初期化、`.source-mirror` 作成、`session.json` 読み書き。
   - `PlanService`: DAG解析、ルール適用影響範囲のドライラン集計、Squash制約検証、予測グラフ（`docs/domain.md` 6.3）の構築。
-  - `HistoryService`: 履歴グラフ・履歴比較の表示データ（行・参照ラベル・レイアウト・左右の対応関係・差分バッジ）の生成、コミット詳細・変更ファイル一覧・読み取り専用差分の取得。編集元はソースミラー、編集後は出力リポジトリと `commit-map.jsonl` から読み出す（旧オブジェクト除去後も元側はソースミラーから取得できる）。表示は `history:open` で作る「ビュー」（ID 付き、同時に最大8つ。GUI と MCP で共用するため）単位で保持し、行は範囲指定（1回最大500行）で返す。表示元は `plan`（編集元と Dry-Run の予測）・`replay`（編集元とリプレイ中の確定結果。未確定は待機行）・`output`（編集元と出力リポジトリ）の3種で、左右とも行の ID は編集元の SHA に揃える。予測側の行はコミットを作らないため詳細を持たず、対応比較では変更ファイルだけを返す。MCP 向けに、ビューを介さずリポジトリ（`source`: ソースミラー / `output`: 出力リポジトリ）と SHA で指定するコミット詳細（`commitBySha`）と差分（`diffBySha`、本文差分は 50 ファイルまで）も提供する。存在しないコミットは `NOT_FOUND` とする。
+  - `HistoryIntegrationService`: 追加編集元の登録・削除と、統合計画の保存を行う。ドライランでは予測された A と、編集ルールを適用した B の履歴を作業領域でつなぐ。リプレイでは確定した A を使い、検証後に統合ブランチを最終化用の隠し参照へ取り込む。
+  - `HistoryService`: 履歴グラフ・履歴比較の行、参照ラベル、レイアウト、対応関係、差分バッジと、コミット詳細、変更ファイル、読み取り専用差分を提供する。`history:open` のビュー（同時に最大8つ）を GUI と MCP で共用し、行は1回に最大500件取得できる。`plan` は編集元とドライラン、`replay` と `output` は編集元と `commit-map.jsonl` に基づく確定結果を表示する。通常の比較では元コミットを行の対応に使い、統合後の予測では出力参照から実際の予測 SHA をたどる。MCP 向けには、リポジトリと SHA で指定する `commitBySha` と `diffBySha`（本文差分は50ファイルまで）も提供し、存在しないコミットには `NOT_FOUND` を返す。
   - `ReplayService`: トポロジカル順の逐次リプレイ、一時停止・再開・リトライ・スキップ制御。
   - `VerificationService`: リポジトリ内/外タスクの実行、環境変数注入、タイムアウト・プロセスツリー強制終了。
 - **Main - Domain (`src/main/domain/`)**: 純粋関数群（文字列/正規表現置換、globマッチング、DAGトポロジカルソート、Squash検証、状態マシン、履歴グラフのレーン割り当てと比較の行揃え）。Electron API非依存でユニットテスト可能とする。
@@ -230,7 +236,9 @@ git-histforge/
 - **レイアウト計算**: Main プロセスで全行分を一括計算し（`docs/domain.md` 第6節）、結果をキャッシュする。数千〜数万行でも UI スレッドを止めないよう、Renderer 側では計算しない。必要に応じて worker_threads へ移す。
 - **IPC 転送**: 行データ（コミット情報・レイアウト）は範囲指定（開始行・件数）で取得できる API とし、Renderer は表示範囲＋前後の余裕分だけを要求する。全件の一括転送は行わない。
 - **描画**: 固定行高の仮想スクロールで、表示範囲の行だけを行単位の SVG として描く。左右の比較表示は同じ行高とし、行揃えモードでは縦スクロールを同期する。
+- **統合後の予測**: `history:open` は `sourceId` で追加編集元を、`integrationScope` で統合の表示範囲を選ぶ。統合ブランチを既定の起点とし、全出力を表示する場合は他の出力ブランチとタグの先端も起点にする。各起点から到達する行だけを表示する。
 - **差分取得**:
+  - 予測側の詳細と差分は、ドライランで生成したオブジェクトのメモリキャッシュと、元からあるオブジェクトを持つ主編集元・追加編集元のミラーから取得する。統合作業領域を片付けた後も、統合後のコミット、親との差分、ツリー、ファイル本文を取得できる。
   - 同一リポジトリ内の比較（コミット詳細・2コミット比較）: 変更ファイル一覧は `git diff-tree -r -z -M --raw` と `--numstat` を突き合わせて生成する。本文差分はリポジトリをまたぐ比較と同じく、両 blob を常駐 `git cat-file --batch` で読み出して Main プロセスで unified diff を生成する（差分の生成方法を1つにまとめるため）。
   - 編集元と編集後の対応比較（リポジトリをまたぐ比較）: 完了後は旧オブジェクトが出力リポジトリから除去されている（`docs/domain.md` 3.5節）ため、元側はソースミラー、新側は出力リポジトリから `git ls-tree -r -z` で一覧を取得してパス・モード・blob ID を突き合わせる。本文差分は両 blob を `git cat-file` で読み出して Main プロセスで unified diff を生成する（pure JS の差分ライブラリ `diff`（BSD-3-Clause）を使用し、ネイティブ依存を持ち込まない）。**旧オブジェクトを出力リポジトリへ再取り込みしてはならない。**
   - GUI では変更前後の本文を IPC で読み込み、Monaco の読み取り専用差分ビューで表示する。MCP では unified diff を返す。巨大ファイル（既定 1 MiB 超）・バイナリには、どちらもサイズと blob ID の変化のみ返す。
