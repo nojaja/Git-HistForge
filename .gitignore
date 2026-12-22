@@ -173,3 +173,6 @@ release/
 .cache/
 .mutator/
 docs/typedoc-md/*
+
+# Claude Code skills (junction to .agents/skills)
+.claude/skills

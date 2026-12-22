@@ -42,6 +42,17 @@ export const usePlanStore = defineStore('plan', () => {
   let nextDryRunRequest = 0;
   /** Dry-Run の後に下書きを編集した（結果が古い）。 */
   const dryRunStale = ref(false);
+  let dryRunGeneration = 0;
+
+  /**
+   * 1. 処理名: 統合設定変更の反映
+   * 2. 処理概要: 設定変更前のドライランを開始条件から除外する。
+   * 3. 実装理由: 応答が後から届いても現在のプレビューとして扱わないため。
+   */
+  function invalidateDryRun(): void {
+    dryRunGeneration++;
+    dryRunStale.value = true;
+  }
   const saving = ref(false);
   const message = ref<string | null>(null);
   const verification = ref<VerificationConfig | null>(null);
@@ -187,6 +198,7 @@ export const usePlanStore = defineStore('plan', () => {
    */
   async function runDryRun(): Promise<boolean> {
     if (!draft.value || dryRunning.value) return false;
+    const generation = dryRunGeneration;
     const recipe = clone(draft.value);
     const recipeKey = JSON.stringify(recipe);
     const requestId = ++nextDryRunRequest;
@@ -199,7 +211,12 @@ export const usePlanStore = defineStore('plan', () => {
     });
     try {
       const result = await call('plan:dryRun', recipe, requestId);
-      if (dryRunRequest.value !== requestId || JSON.stringify(draft.value) !== recipeKey) return false;
+      if (
+        dryRunRequest.value !== requestId ||
+        generation !== dryRunGeneration ||
+        JSON.stringify(draft.value) !== recipeKey
+      )
+        return false;
       dryRun.value = result;
       dryRunStale.value = false;
       return true;
@@ -356,6 +373,7 @@ export const usePlanStore = defineStore('plan', () => {
     dryRunStopping,
     dryRunNotice,
     dryRunStale,
+    invalidateDryRun,
     saving,
     message,
     verification,

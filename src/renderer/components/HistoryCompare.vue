@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { CompareMode, HistoryRow, HistorySide, HistorySource, RewriteRecipe } from '@shared/types';
+import type { CompareMode, HistoryRow, HistorySide, HistorySource, IntegrationHistoryScope, RewriteRecipe } from '@shared/types';
 import { storeToRefs } from 'pinia';
 import { computed, nextTick, ref, watch } from 'vue';
 import { call, errorMessage } from '../api';
@@ -14,7 +14,7 @@ export interface CommitSelection {
   viewId: number;
   side: HistorySide;
   index: number;
-  leftIndex: number;
+  leftIndex: number | null;
   origSha: string;
   compareFrom: number | null;
   correspondenceIndex: number | null;
@@ -23,6 +23,8 @@ export interface CommitSelection {
 const props = withDefaults(
   defineProps<{
     source: HistorySource;
+    sourceId?: string | null;
+    leftTitle?: string;
     /** 予測に使う編集中のレシピ（source: 'plan'）。 */
     recipe?: RewriteRecipe | null;
     /** 比較表示（false は編集元のみ）。 */
@@ -31,6 +33,7 @@ const props = withDefaults(
     singleSide?: HistorySide;
     /** 変わると表示を作り直す値（レシピの版数・確定件数など）。 */
     reloadKey?: string | number;
+    integrationFocus?: boolean;
     /** コミット詳細を親画面で表示する。 */
     externalDetails?: boolean;
     /** 処理中・一時停止中のコミット（編集元の SHA）。 */
@@ -47,12 +50,15 @@ const props = withDefaults(
   }>(),
   {
     recipe: null,
+    sourceId: null,
     compare: true,
     singleSide: 'left',
     reloadKey: 0,
+    integrationFocus: false,
     externalDetails: false,
     currentSha: null,
     rightTitle: '編集後',
+    leftTitle: '編集元',
     rightExtra: null,
     rightExtraHeader: null,
     leftExtra: null,
@@ -65,6 +71,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   selectCommit: [selection: CommitSelection | null];
   checkCommit: [sha: string, checked: boolean];
+  integrationFocused: [];
 }>();
 
 const view = useHistoryView();
@@ -77,12 +84,16 @@ const preparingGraph = computed(() => {
 });
 const preferences = usePreferencesStore();
 const { ui } = storeToRefs(preferences);
-const mode = computed<CompareMode>(() => ui.value?.compareMode ?? 'aligned');
+const mode = computed<CompareMode>(() => props.sourceId ? 'independent' : ui.value?.compareMode ?? 'aligned');
 const leftGraph = ref<InstanceType<typeof HistoryGraph> | null>(null);
 const rightGraph = ref<InstanceType<typeof HistoryGraph> | null>(null);
-const leftScroll = ref(0);
-const rightScroll = ref(0);
-const selection = ref<{ side: HistorySide; index: number; leftIndex: number; origSha: string; counterpart: number | null } | null>(null);
+const integrationBase = computed(() => view.info.value?.integrationBaseIndex);
+const integrationScope = defineModel<IntegrationHistoryScope>('integrationScope', { default: 'integrated' });
+const leftScroll = defineModel<number>('leftScroll', { default: 0 });
+const rightScroll = defineModel<number>('rightScroll', { default: 0 });
+const leftHorizontal = defineModel<number>('leftHorizontal', { default: 0 });
+const rightHorizontal = defineModel<number>('rightHorizontal', { default: 0 });
+const selection = ref<{ side: HistorySide; index: number; leftIndex: number | null; sha: string | null; origSha: string; counterpart: number | null } | null>(null);
 let reloadRequest = 0;
 const compareFrom = ref<number | null>(null);
 const following = ref(true);
@@ -140,7 +151,9 @@ async function reload(): Promise<void> {
   await view.open({
     source: props.source,
     mode: mode.value,
+    ...(props.sourceId ? { sourceId: props.sourceId } : {}),
     ...(props.source === 'plan' && props.recipe ? { recipe: props.recipe } : {}),
+    ...(integrationScope.value === 'integrated' ? {} : { integrationScope: integrationScope.value }),
   });
   const selected = selection.value;
   const info = view.info.value;
@@ -158,9 +171,13 @@ async function reload(): Promise<void> {
  * @param viewId 更新後のビュー
  */
 async function restoreSelection(selected: NonNullable<typeof selection.value>, viewId: number): Promise<void> {
+  if (selected.leftIndex === null) {
+    await restoreIntegrationSelection(selected, viewId);
+    return;
+  }
   await view.ensure('left', selected.leftIndex, 1);
   const row = view.rowAt('left', selected.leftIndex);
-  const index = row?.sha === selected.origSha ? selected.leftIndex : await locateOriginal(viewId, selected.origSha);
+  const index = row?.sha === selected.origSha ? selected.leftIndex : await locateCommit(viewId, 'left', selected.origSha);
   if (selection.value !== selected || view.info.value?.viewId !== viewId) return;
   if (index === null) {
     closeSelection();
@@ -170,6 +187,19 @@ async function restoreSelection(selected: NonNullable<typeof selection.value>, v
   if (right !== null) await view.ensure('right', right, 1);
   if (selection.value !== selected || view.info.value?.viewId !== viewId) return;
   selectVisibleCounterpart(index, right);
+}
+
+/**
+ * 統合後のコミットは正確な予測 SHA で選択を戻す。
+ * @param selected 更新前の選択
+ * @param viewId 更新後のビュー
+ */
+async function restoreIntegrationSelection(selected: NonNullable<typeof selection.value>, viewId: number): Promise<void> {
+  const visible = props.compare || props.singleSide === 'right';
+  const index = visible && selected.sha ? await locateCommit(viewId, 'right', selected.sha) : null;
+  if (selection.value !== selected || view.info.value?.viewId !== viewId) return;
+  if (index === null) closeSelection();
+  else select('right', index, false);
 }
 
 /**
@@ -192,29 +222,46 @@ function selectVisibleCounterpart(index: number, right: number | null): void {
 function restoredRightIndex(side: HistorySide, index: number): number | null {
   const target = props.compare ? side : props.singleSide;
   if (target !== 'right') return null;
-  return mode.value === 'aligned' ? index : (view.rowAt('left', index)?.counterpart ?? null);
+  const counterpartIndex = view.rowAt('left', index)?.counterpart;
+  return counterpartIndex ?? (view.info.value?.mode === 'aligned' ? index : null);
 }
 
 /**
- * 行番号が変わった場合に SHA で選択した元コミットを探す。
+ * 行番号が変わった場合に SHA で選択したコミットを探す。
  * @param viewId ビュー
- * @param sha 元コミット ID
+ * @param side 左右
+ * @param sha コミット ID
  * @returns 新しい行番号
  */
-async function locateOriginal(viewId: number, sha: string): Promise<number | null> {
-  const hits = await call(HISTORY_SEARCH, { viewId, side: 'left', query: sha, regex: false, caseSensitive: false });
+async function locateCommit(viewId: number, side: HistorySide, sha: string): Promise<number | null> {
+  const hits = await call(HISTORY_SEARCH, { viewId, side, query: sha, regex: false, caseSensitive: false });
   for (const index of hits) {
-    await view.ensure('left', index, 1);
-    if (view.rowAt('left', index)?.sha === sha) return index;
+    await view.ensure(side, index, 1);
+    if (view.rowAt(side, index)?.sha === sha) return index;
   }
   return null;
 }
 
 watch(
-  () => [props.source, props.reloadKey, mode.value],
+  () => [props.source, props.sourceId, props.reloadKey, mode.value, integrationScope.value],
   () => void reload(),
   { immediate: true },
 );
+
+/**
+ * 1. 処理名: 統合の接続点を表示
+ * 2. 処理概要: 予測グラフを先に残す履歴の最終コミットまでスクロールする。
+ * 3. 実装理由: 長い履歴でも接続点とその前後を確認できるようにするため。
+ */
+function showIntegrationBase(): void {
+  if (integrationBase.value !== undefined) rightGraph.value?.scrollToIndex(integrationBase.value);
+}
+
+watch([() => props.integrationFocus, view.opening, rightGraph], ([focus, opening, graph]) => {
+  if (!focus || opening || !graph) return;
+  showIntegrationBase();
+  emit('integrationFocused');
+}, { flush: 'post' });
 
 watch(() => [props.compare, props.singleSide], () => {
   const selected = selection.value;
@@ -257,10 +304,10 @@ watch(
 );
 
 watch(leftScroll, (value) => {
-  if (mode.value === 'aligned') rightScroll.value = value;
+  if (props.compare && view.info.value?.mode === 'aligned') rightScroll.value = value;
 });
 watch(rightScroll, (value) => {
-  if (mode.value === 'aligned') leftScroll.value = value;
+  if (props.compare && view.info.value?.mode === 'aligned') leftScroll.value = value;
 });
 
 const other = (side: HistorySide): HistorySide => (side === 'left' ? 'right' : 'left');
@@ -299,11 +346,11 @@ function select(side: HistorySide, index: number, withCtrl: boolean): void {
   const previous = selection.value;
   compareFrom.value = withCtrl && previous?.side === side ? previous.index : null;
   const row = view.rowAt(side, index);
-  const leftIndex = side === 'left' ? index : (row?.counterpart ?? (mode.value === 'aligned' ? index : null));
+  const leftIndex = side === 'left' ? index : (row?.counterpart ?? (view.info.value?.mode === 'aligned' ? index : null));
   const origSha = row?.origSha ?? (side === 'left' ? row?.sha : null);
   const viewId = view.info.value?.viewId;
-  if (viewId === undefined || leftIndex === null || !origSha) return;
-  selection.value = { side, index, leftIndex, origSha, counterpart: row?.counterpart ?? null };
+  if (viewId === undefined || !origSha || (leftIndex === null && !row?.integration)) return;
+  selection.value = { side, index, leftIndex, sha: row?.sha ?? null, origSha, counterpart: row?.counterpart ?? null };
   emit('selectCommit', {
     viewId, side, index, leftIndex, origSha,
     compareFrom: compareFrom.value,
@@ -374,6 +421,28 @@ defineExpose({ reload, closeSelection });
           @change="setMode('independent')"
         >独立表示</label>
       </template>
+      <select
+        v-if="view.info.value?.integrationScope && (compare || singleSide === 'right')"
+        v-model="integrationScope"
+        aria-label="予測の表示範囲"
+      >
+        <option value="integrated">
+          統合後のブランチ
+        </option>
+        <option value="output">
+          すべての出力ブランチ
+        </option>
+        <option value="before">
+          統合前の A
+        </option>
+      </select>
+      <button
+        v-if="integrationBase !== undefined && (compare || singleSide === 'right')"
+        type="button"
+        @click="showIntegrationBase"
+      >
+        接続位置へ移動
+      </button>
       <button
         v-if="currentIndex !== null && !following"
         type="button"
@@ -406,10 +475,11 @@ defineExpose({ reload, closeSelection });
         v-if="compare || singleSide === 'left'"
         ref="leftGraph"
         v-model:scroll-top="leftScroll"
+        v-model:scroll-left="leftHorizontal"
         class="pane"
         :style="leftStyle"
         :view-key="view.info.value.viewId"
-        title="編集元"
+        :title="leftTitle"
         :row-count="view.info.value.left.rowCount"
         :lane-count="view.info.value.left.laneCount"
         :row-at="(index: number) => view.rowAt('left', index)"
@@ -443,6 +513,7 @@ defineExpose({ reload, closeSelection });
         v-if="compare || singleSide === 'right'"
         ref="rightGraph"
         v-model:scroll-top="rightScroll"
+        v-model:scroll-left="rightHorizontal"
         class="pane"
         :view-key="view.info.value.viewId"
         :title="rightTitle"
@@ -480,6 +551,7 @@ defineExpose({ reload, closeSelection });
       :style="{ height: detailHeight + 'px' }"
     >
       <CommitDetailPanel
+        v-if="compare || singleSide === 'left'"
         class="pane"
         :style="leftStyle"
         :title="compare ? '編集元' : ''"
@@ -502,7 +574,7 @@ defineExpose({ reload, closeSelection });
         @reset="leftRatio = DEFAULT_LEFT_RATIO"
       />
       <CommitDetailPanel
-        v-if="compare"
+        v-if="compare || singleSide === 'right'"
         class="pane"
         :title="rightTitle"
         :view-id="view.info.value.viewId"
@@ -511,6 +583,7 @@ defineExpose({ reload, closeSelection });
         :compare-from="selection.side === 'right' ? compareFrom : null"
         :correspondence-index="predictionDropIndex"
         :predicted="source === 'plan'"
+        :integrated="selection.leftIndex === null"
       />
     </div>
   </div>

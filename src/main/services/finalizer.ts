@@ -24,6 +24,7 @@ export interface FinalizeInput {
   recipe: RewriteRecipe;
   defaultBranch: string | null;
   cleanMode: 'fd' | 'fdx';
+  integrationRefs?: RefMapEntry[];
 }
 
 /** タグ再作成の設定。 */
@@ -106,10 +107,17 @@ export async function finalizeOutput(input: FinalizeInput): Promise<CompletionSu
     readRefsSnapshot(git, layout.sourceMirror),
   ]);
   const newShaOf = (sha: Sha): Sha | null => byOrig.get(sha)?.newSha ?? null;
-  const branches: RefMapEntry[] = recipe.selectedBranches.map((branch) => {
-    const from = refs.heads[branch] as Sha;
-    return { ref: `${HEADS}${branch}`, from, to: newShaOf(from) };
-  });
+  const branchMap = new Map<string, RefMapEntry>(
+    recipe.selectedBranches.map((branch) => {
+      const from = refs.heads[branch] as Sha;
+      const ref = `${HEADS}${branch}`;
+      return [ref, { ref, from, to: newShaOf(from) }];
+    }),
+  );
+  for (const entry of input.integrationRefs ?? []) {
+    branchMap.set(entry.ref, { ...entry, from: branchMap.get(entry.ref)?.from ?? entry.from });
+  }
+  const branches = [...branchMap.values()];
   const tags = refs.tags.filter((tag) => tag.targetType === 'commit' && byOrig.has(tag.targetSha));
   const refMap = [
     ...branches,

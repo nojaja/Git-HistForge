@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import type { ReplaceCondition } from '@shared/replace-pattern';
-import type { CommitDetail, HistoryRow, HistorySide, PlannedCommit } from '@shared/types';
+import type { CommitDetail, HistoryRow, HistorySide, IntegrationHistoryScope, PlannedCommit } from '@shared/types';
+import { type HistoryIntegrationRequest, type IntegrationSource, usesAddedBase } from '@shared/types/integration';
 import { storeToRefs } from 'pinia';
-import { computed, ref, watch } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import { call, errorMessage } from '../api';
 import CommitDetailPanel from '../components/CommitDetailPanel.vue';
 import CompleteSummary from '../components/CompleteSummary.vue';
 import FileDiffPanel, { type FileSelection } from '../components/FileDiffPanel.vue';
 import HistoryCompare, { type CommitSelection } from '../components/HistoryCompare.vue';
 import DeleteRulesTab from '../components/plan/DeleteRulesTab.vue';
+import HistoryIntegrationTab from '../components/plan/HistoryIntegrationTab.vue';
+import IntegrationSourcePicker from '../components/plan/IntegrationSourcePicker.vue';
 import PreviewTab from '../components/plan/PreviewTab.vue';
 import ReplaceRulesTab from '../components/plan/ReplaceRulesTab.vue';
 import VerificationTab from '../components/plan/VerificationTab.vue';
@@ -20,14 +23,22 @@ import { useReplayStore } from '../stores/replay';
 import { useSessionStore } from '../stores/session';
 
 const props = defineProps<{ completed?: boolean }>();
-type Tab = 'replace' | 'delete' | 'verification' | 'preview' | 'file';
+type Tab = 'replace' | 'delete' | 'verification' | 'preview' | 'file' | 'integration';
 type MainTab = 'metadata' | 'files' | 'summary';
+type IntegrationTarget = 'base' | 'start' | 'end' | 'continueThrough';
+const INTEGRATION_ACTIONS = {
+  base: { label: 'この直後につなぐ', chip: '残す履歴', hint: '先に残す履歴に、このコミットまでを含めます。' },
+  start: { label: '取り込む最初のコミットにする', chip: '範囲に含む', hint: 'このコミット時点のファイル状態から取り込みます。' },
+  end: { label: '取り込む最後のコミットにする', chip: '範囲に含む', hint: 'このコミットまでを取り込んでつなぎます。' },
+  continueThrough: { label: 'A の後続をここまで残す', chip: '差分を再適用', hint: '挿入位置より後の A の変更を、このコミットまで引き継ぎます。' },
+} satisfies Record<IntegrationTarget, { label: string; chip: string; hint: string }>;
 const TABS: ReadonlyArray<{ key: Tab; label: string }> = [
   { key: 'replace', label: '文字列置換' },
   { key: 'delete', label: 'ファイル削除' },
   { key: 'verification', label: '検証タスク' },
   { key: 'preview', label: '影響プレビュー' },
   { key: 'file', label: 'ファイル内容' },
+  { key: 'integration', label: '履歴統合' },
 ];
 
 const session = useSessionStore();
@@ -48,17 +59,54 @@ const dryRunStatus = computed(() => {
   return dryRunProgress.value?.phase === 'summarizing' ? '解析結果を集計中…' : '解析を準備中…';
 });
 const tab = ref<Tab>('replace');
+const integrationOpened = ref(false);
+watch(tab, (value) => {
+  if (value === 'integration') integrationOpened.value = true;
+});
 const mainTab = ref<MainTab>(props.completed ? 'summary' : 'metadata');
 const compare = ref(false);
 const singleSide = ref<HistorySide>(props.completed ? 'right' : 'left');
+const addingSource = ref(false);
+const additionalSourceId = ref<string | null>(null);
+const justAdded = ref<IntegrationSource[]>([]);
+const hiddenSources = ref<string[]>([]);
+const additionalSources = computed(() => Array.from(new Map(
+  [...(session.view?.session.additionalSources ?? []), ...justAdded.value].map((source) => [source.id, source]),
+).values()).filter(({ id }) => !hiddenSources.value.includes(id)));
+const activeSource = computed(() => additionalSources.value.find(({ id }) => id === additionalSourceId.value));
+const integrationForm = ref(integrationDraft());
+const integrationSourceName = computed(() =>
+  additionalSources.value.find(({ id }) => id === integrationForm.value.sourceId)?.name ?? '',
+);
+const integrationTargets = computed<IntegrationTarget[]>(() => {
+  const mode = integrationForm.value.mode;
+  if (mode === 'added-tail' && !activeSource.value) return integrationForm.value.targetBranch ? ['start'] : [];
+  if (usesAddedBase(mode) !== Boolean(activeSource.value)) return ['start', 'end'];
+  return mode === 'primary-insert' ? ['base', 'continueThrough'] : ['base'];
+});
 const resultTitle = computed(() => props.completed ? '出力リポジトリ' : '予測');
 const activeRecipe = computed(() => draft.value ?? session.view?.session.recipe);
 const historyKey = ref(0);
+const integrationFocus = ref(false);
+const integrationScope = ref<IntegrationHistoryScope>('integrated');
 const detail = ref<CommitDetail | null>(null);
 const selection = ref<CommitSelection | null>(null);
 const fileSelection = ref<FileSelection | null>(null);
 const deleteSearchPath = ref<string>();
 const detailError = ref<string | null>(null);
+const removalError = ref('');
+const graphScrollPositions = reactive(new Map<string, number>());
+const detailScrollPositions = reactive(new Map<string, { top: number; left: number }>());
+const rightHistoryScope = computed(() => `primary-right-${integrationScope.value}`);
+const historyScope = computed(() => activeSource.value?.id ?? (singleSide.value === 'right' ? rightHistoryScope.value : 'primary-left'));
+const mainLeftScroll = scrollPosition(graphScrollPositions, () => 'primary-left', 0);
+const mainRightScroll = scrollPosition(graphScrollPositions, () => rightHistoryScope.value, 0);
+const addedScroll = scrollPosition(graphScrollPositions, () => activeSource.value?.id ?? '', 0);
+const mainLeftHorizontal = scrollPosition(graphScrollPositions, () => 'primary-left-x', 0);
+const mainRightHorizontal = scrollPosition(graphScrollPositions, () => `${rightHistoryScope.value}-x`, 0);
+const addedHorizontal = scrollPosition(graphScrollPositions, () => `${activeSource.value?.id ?? ''}-x`, 0);
+const metadataScroll = scrollPosition(detailScrollPositions, () => `${historyScope.value}-metadata`, { top: 0, left: 0 });
+const filesScroll = scrollPosition(detailScrollPositions, () => `${historyScope.value}-files`, { top: 0, left: 0 });
 let detailRequest = 0;
 const panesRef = ref<HTMLElement | null>(null);
 const DEFAULT_GRAPH_RATIO = 0.31;
@@ -78,6 +126,47 @@ const filteredBranches = computed(() => {
   return q === '' ? branches.value : branches.value.filter((name) => name.toLowerCase().includes(q));
 });
 const generalIssues = computed(() => issues.value.filter((issue) => issue.target === undefined));
+
+/**
+ * 1. 処理名: 保存済み統合設定の読み込み
+ * 2. 処理概要: 現在のワークスペースの統合設定を下書きにする。
+ * 3. 実装理由: 別のワークスペースへ設定を持ち越さないため。
+ * @param removed 削除直後の編集元 ID
+ * @returns 統合の下書き
+ */
+function integrationDraft(removed?: string): HistoryIntegrationRequest {
+  const saved = session.view?.session.historyIntegration?.request;
+  return saved && saved.sourceId !== removed ? { ...saved } : { mode: 'primary-tail', usePrediction: true, sourceId: '', base: '', start: '', sourceBranch: '', branch: '' };
+}
+
+watch(() => session.view?.session.sessionId, () => {
+  showSide(props.completed ? 'right' : 'left');
+  selectCommit(null);
+  justAdded.value = [];
+  hiddenSources.value = [];
+  graphScrollPositions.clear();
+  detailScrollPositions.clear();
+  integrationFocus.value = false;
+  integrationScope.value = 'integrated';
+  integrationForm.value = integrationDraft();
+  historyKey.value++;
+});
+
+/**
+ * 1. 処理名: タブ別スクロール位置
+ * 2. 処理概要: 現在のタブの保存済み位置を読み書きする。
+ * 3. 実装理由: グラフや詳細が再マウントしても位置を復元するため。
+ * @param positions タブごとの位置
+ * @param key 現在のタブ
+ * @param initial 未記録の位置
+ * @returns スクロール位置のモデル
+ */
+function scrollPosition<T>(positions: Map<string, T>, key: () => string, initial: T) {
+  return computed({
+    get: () => positions.get(key()) ?? initial,
+    set: (value: T) => { positions.set(key(), value); },
+  });
+}
 
 /**
  * 1. 処理名: 左右ペイン幅の調整
@@ -158,13 +247,118 @@ function addTestedRule(condition: ReplaceCondition): void {
  * @param side 表示する側
  */
 function showSide(side: HistorySide): void {
+  if (addingSource.value || activeSource.value) selectCommit(null);
+  addingSource.value = false;
+  additionalSourceId.value = null;
   singleSide.value = side;
   compare.value = false;
 }
 
+/**
+ * 1. 処理名: 追加用タブの表示
+ * 2. 処理概要: コミットの選択を解除して中央に登録フォームを表示する。
+ * 3. 実装理由: 登録操作で統合の設定を変更しないため。
+ */
+function openSourcePicker(): void {
+  selectCommit(null);
+  additionalSourceId.value = null;
+  addingSource.value = true;
+  compare.value = false;
+}
+
+/**
+ * 1. 処理名: 追加編集元の履歴タブの表示
+ * 2. 処理概要: 選択を初期化して指定した編集元に切り替える。
+ * 3. 実装理由: 別の編集元の詳細や差分が残らないようにするため。
+ * @param id 追加編集元ID
+ */
+function showAdditionalSource(id: string): void {
+  if (id === additionalSourceId.value) return;
+  selectCommit(null);
+  addingSource.value = false;
+  additionalSourceId.value = id;
+  mainTab.value = 'metadata';
+  compare.value = false;
+}
+
+/**
+ * 1. 処理名: 新しい編集元タブの登録
+ * 2. 処理概要: 追加した編集元を左ペインのタブへ反映する。
+ * 3. 実装理由: 登録直後にその履歴を閲覧できるようにするため。
+ * @param source 追加した編集元
+ */
+function openNewSource(source: IntegrationSource): void {
+  justAdded.value.push(source);
+  showAdditionalSource(source.id);
+}
+
+/**
+ * 1. 処理名: 選択した追加編集元の削除
+ * 2. 処理概要: 登録の削除を実行し、編集元 A に表示を戻す。
+ * 3. 実装理由: 削除後に古いミラーや統合設定を参照しないようにするため。
+ * @returns 削除操作の完了
+ */
+async function removeAdditionalSource(): Promise<void> {
+  const source = activeSource.value;
+  if (!source || !window.confirm(`「${source.name}」をこのワークスペースから削除します。入力リポジトリは保持されます。`)) return;
+  removalError.value = '';
+  try {
+    await call('plan:removeIntegrationSource', source.id);
+    showSide('left');
+    hiddenSources.value.push(source.id);
+    if (integrationForm.value.sourceId === source.id) integrationForm.value = integrationDraft(source.id);
+    integrationChanged();
+  } catch (error) {
+    removalError.value = errorMessage(error);
+  }
+}
+
+/**
+ * 1. 処理名: 統合設定の更新
+ * 2. 処理概要: 現在の履歴ビューと解析結果を更新する。
+ * 3. 実装理由: 最新の統合設定を通常の予測で表示するため。
+ */
+function integrationChanged(): void {
+  plan.invalidateDryRun();
+  integrationScope.value = 'integrated';
+  historyKey.value++;
+}
+
+/**
+ * 1. 処理名: 統合対象のコミット設定
+ * 2. 処理概要: 選択中の元コミットを分岐元か移行範囲の端点にする。
+ * 3. 実装理由: 別の編集元から選択した場合に前の移行範囲を混在させないため。
+ * @param target 設定する箇所
+ */
+function setIntegrationCommit(target: IntegrationTarget): void {
+  const picked = selection.value;
+  const sha = picked?.origSha;
+  if (!sha || picked.side !== (activeSource.value ? 'left' : 'right')) return;
+  const next = { ...integrationForm.value };
+  const sourceId = activeSource.value?.id;
+  if (sourceId && sourceId !== next.sourceId) {
+    next.sourceId = sourceId;
+    if (usesAddedBase(next.mode)) next.base = '';
+    else {
+      next.start = '';
+      next.sourceBranch = '';
+      delete next.end;
+    }
+  }
+  next[target] = sha;
+  if (target === 'end') next.sourceBranch = '';
+  integrationForm.value = next;
+  tab.value = 'integration';
+}
+
 /** ドライラン解析が現在の下書きで成功したら予測を表示する。 */
 async function runDryRun(): Promise<void> {
-  if (await plan.runDryRun()) showSide('right');
+  if (await plan.runDryRun()) {
+    showSide('right');
+    integrationScope.value = 'integrated';
+    historyKey.value++;
+    integrationFocus.value = Boolean(dryRun.value?.integration);
+  }
 }
 
 /** 確認を経て完了済みの出力をリセットする。 */
@@ -328,7 +522,7 @@ async function loadOriginal(selected: CommitSelection | null): Promise<void> {
   detailError.value = null;
   if (selected && detail.value?.sha === selected.origSha) return;
   detail.value = null;
-  if (!selected) return;
+  if (!selected || selected.leftIndex === null) return;
   try {
     const loaded = await call('history:detail', selected.viewId, 'left', selected.leftIndex);
     if (request === detailRequest) detail.value = loaded;
@@ -407,9 +601,65 @@ function reloadLatest(): void {
         class="left"
         :style="{ flexBasis: graphRatio * 100 + '%' }"
       >
-        <div class="toolbar">
+        <nav
+          class="tabs history-tabs"
+          aria-label="履歴の表示"
+        >
+          <button
+            type="button"
+            data-testid="history-tab-left"
+            :class="{ active: !addingSource && !activeSource && singleSide === 'left' }"
+            :aria-pressed="!addingSource && !activeSource && singleSide === 'left'"
+            @click="showSide('left')"
+          >
+            編集元
+          </button>
+          <button
+            type="button"
+            data-testid="history-tab-right"
+            :class="{ active: !addingSource && !activeSource && singleSide === 'right' }"
+            :aria-pressed="!addingSource && !activeSource && singleSide === 'right'"
+            @click="showSide('right')"
+          >
+            {{ resultTitle }}
+          </button>
+          <template v-if="!completed">
+            <button
+              v-for="source in additionalSources"
+              :key="source.id"
+              type="button"
+              :class="{ active: activeSource?.id === source.id }"
+              :aria-pressed="activeSource?.id === source.id"
+              :title="source.name"
+              @click="showAdditionalSource(source.id)"
+            >
+              {{ source.name }}
+            </button>
+            <button
+              type="button"
+              data-testid="history-tab-add"
+              :class="{ active: addingSource }"
+              :aria-pressed="addingSource"
+              @click="openSourcePicker"
+            >
+              ＋追加
+            </button>
+          </template>
+        </nav>
+        <div
+          v-if="!addingSource"
+          class="toolbar"
+        >
+          <button
+            v-if="activeSource"
+            type="button"
+            data-testid="remove-integration-source"
+            @click="removeAdditionalSource"
+          >
+            追加編集元を削除
+          </button>
           <div
-            v-if="!completed"
+            v-if="!completed && !activeSource"
             class="branch-dropdown"
           >
             <button
@@ -465,33 +715,44 @@ function reloadLatest(): void {
             data-testid="show-tags"
             @change="setShowTags(($event.target as HTMLInputElement).checked)"
           >タグを表示</label>
-          <button
-            type="button"
-            :aria-pressed="!compare && singleSide === 'left'"
-            @click="showSide('left')"
-          >
-            編集元
-          </button>
-          <button
-            type="button"
-            :aria-pressed="!compare && singleSide === 'right'"
-            @click="showSide('right')"
-          >
-            {{ resultTitle }}
-          </button>
-          <label><input
+          <label v-if="!activeSource"><input
             v-model="compare"
             type="checkbox"
             data-testid="compare-toggle"
           >比較表示</label>
         </div>
+        <p
+          v-if="removalError"
+          role="alert"
+        >
+          {{ removalError }}
+        </p>
         <HistoryCompare
+          v-if="activeSource"
+          :key="activeSource.id"
+          v-model:left-scroll="addedScroll"
+          v-model:left-horizontal="addedHorizontal"
+          source="plan"
+          :source-id="activeSource.id"
+          :left-title="activeSource.name"
+          :compare="false"
+          external-details
+          @select-commit="selectCommit"
+        />
+        <HistoryCompare
+          v-else-if="!addingSource"
+          v-model:left-scroll="mainLeftScroll"
+          v-model:right-scroll="mainRightScroll"
+          v-model:left-horizontal="mainLeftHorizontal"
+          v-model:right-horizontal="mainRightHorizontal"
+          v-model:integration-scope="integrationScope"
           :source="completed ? 'output' : 'plan'"
           external-details
           :recipe="draft"
           :compare="compare"
           :single-side="singleSide"
           :reload-key="historyKey"
+          :integration-focus="integrationFocus"
           :right-title="resultTitle"
           :left-extra="completed ? null : impactOf"
           :left-extra-header="completed ? null : '影響'"
@@ -499,6 +760,7 @@ function reloadLatest(): void {
           left-check-header="検証対象"
           @select-commit="selectCommit"
           @check-commit="toggleVerificationTarget"
+          @integration-focused="integrationFocus = false"
         />
       </section>
       <SplitHandle
@@ -516,7 +778,12 @@ function reloadLatest(): void {
         class="main-pane"
         :style="{ flexBasis: (leftRatio - graphRatio) * 100 + '%' }"
       >
+        <IntegrationSourcePicker
+          v-if="addingSource"
+          @added="openNewSource"
+        />
         <nav
+          v-else
           class="tabs"
           aria-label="メインパネル"
         >
@@ -549,12 +816,15 @@ function reloadLatest(): void {
         <CommitDetailPanel
           v-if="selection"
           v-show="mainTab !== 'summary'"
+          v-model:metadata-scroll="metadataScroll"
+          v-model:files-scroll="filesScroll"
           class="commit-pane"
           :active-tab="mainTab === 'files' ? 'files' : 'metadata'"
           :view-id="selection.viewId"
           :side="selection.side"
-          :title="selection.side === 'left' ? '編集元' : resultTitle"
+          :title="selection.side === 'left' ? activeSource?.name ?? '編集元' : resultTitle"
           :predicted="!completed && selection.side === 'right'"
+          :integrated="selection.leftIndex === null"
           :index="selection.index"
           :compare-from="selection.compareFrom"
           :correspondence-index="selection.correspondenceIndex"
@@ -567,6 +837,7 @@ function reloadLatest(): void {
               class="row-actions"
             >
               <button
+                v-if="!activeSource"
                 type="button"
                 :disabled="detail.parents.length === 0"
                 data-testid="squash"
@@ -574,6 +845,19 @@ function reloadLatest(): void {
               >
                 {{ squashTarget ? 'Squash を取り消す' : '直前の親へ統合（Squash）' }}
               </button>
+              <template v-if="!completed && mainTab === 'metadata' && selection.side === (activeSource ? 'left' : 'right')">
+                <button
+                  v-for="target in integrationTargets"
+                  :key="target"
+                  type="button"
+                  :data-testid="`set-integration-${target}`"
+                  :title="INTEGRATION_ACTIONS[target].hint"
+                  @click="setIntegrationCommit(target)"
+                >
+                  {{ INTEGRATION_ACTIONS[target].label }}
+                  <span class="integration-chip">{{ INTEGRATION_ACTIONS[target].chip }}</span>
+                </button>
+              </template>
             </div>
             <p
               v-if="detailError"
@@ -584,7 +868,7 @@ function reloadLatest(): void {
           </template>
         </CommitDetailPanel>
         <p
-          v-else-if="mainTab !== 'summary'"
+          v-else-if="!addingSource && mainTab !== 'summary'"
           class="pane-hint"
         >
           履歴グラフでコミットを選択してください。
@@ -605,7 +889,7 @@ function reloadLatest(): void {
       <section class="right">
         <nav class="tabs">
           <button
-            v-for="item in TABS"
+            v-for="item in TABS.filter((item) => !completed || item.key !== 'integration')"
             :key="item.key"
             type="button"
             :class="{ active: tab === item.key }"
@@ -625,16 +909,25 @@ function reloadLatest(): void {
           </button>
         </nav>
         <div class="tab-body">
+          <HistoryIntegrationTab
+            v-if="integrationOpened && !completed"
+            v-show="tab === 'integration'"
+            :key="session.view?.session.sessionId ?? ''"
+            v-model="integrationForm"
+            :source-name="integrationSourceName"
+            :branches="activeRecipe?.selectedBranches ?? []"
+            @saved="integrationChanged"
+          />
           <FileDiffPanel
             v-if="tab === 'file'"
             :selection="fileSelection"
-            search-tools
-            :editable-plan="!completed"
+            :search-tools="!activeSource"
+            :editable-plan="!completed && !activeSource"
             @delete-file="searchFileToDelete"
             @add-rule="addTestedRule"
           />
           <fieldset
-            v-else
+            v-else-if="tab !== 'integration'"
             :disabled="completed"
             class="settings-tabs"
           >
@@ -669,6 +962,11 @@ function reloadLatest(): void {
         v-if="message || replay.error"
         class="error"
       >{{ message ?? replay.error }}</span>
+      <span
+        v-if="!completed && dryRun?.integrationError"
+        class="error"
+        role="alert"
+      >{{ dryRun.integrationError }}</span>
       <span class="spacer" />
       <div
         v-if="!completed && dryRunning"
@@ -852,8 +1150,17 @@ function reloadLatest(): void {
 }
 .row-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   padding: 4px 0;
+}
+.integration-chip {
+  margin-inline-start: 0.25rem;
+  border-radius: 999px;
+  padding: 1px 6px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
 }
 .tabs {
   display: flex;
@@ -875,6 +1182,19 @@ function reloadLatest(): void {
   border-bottom: 2px solid var(--accent-primary);
   font-weight: bold;
   color: var(--accent-primary);
+}
+.history-tabs {
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+.history-tabs button {
+  display: block;
+  flex-shrink: 0;
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .tab-count {
   font-size: 11px;

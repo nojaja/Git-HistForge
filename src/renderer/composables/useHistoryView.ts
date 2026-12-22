@@ -45,6 +45,10 @@ export function useHistoryView(): HistoryViewHandle {
     try {
       const next = await call('history:open', clone(request));
       if (requestId !== openRequest) return;
+      if (request.sourceId !== next.sourceId) {
+        info.value = null;
+        throw new Error('履歴を要求した編集元を確認できません。アプリを再起動してから開き直してください。');
+      }
       error.value = next.predictionError;
       if (
         next.predictionError &&

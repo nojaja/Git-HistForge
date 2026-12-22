@@ -21,6 +21,8 @@ import type {
   VerificationIssue,
   WorktreeChange,
 } from '@shared/types';
+import type { IntegrationPreview } from '@shared/types/history';
+import type { HistoryIntegrationRequest, IntegrationSource } from '@shared/types/integration';
 import { isBusyState, isVerificationEditable } from '../domain/session-state';
 import { validateVerificationConfig } from '../domain/verification-validation';
 import type { ExternalLauncher } from '../infra/external-launcher';
@@ -29,6 +31,7 @@ import { readJsonl } from '../infra/jsonl-file';
 import type { ProcessTreeKiller } from '../infra/process-tree-killer';
 import type { RecentWorkspaces } from '../infra/recent-workspaces';
 import type { SettingsFile } from '../infra/settings-file';
+import { HistoryIntegrationService } from './history-integration-service';
 import { HistoryService } from './history-service';
 import { OperationQueue, type QueuedOperation } from './operation-queue';
 import { PlanService } from './plan-service';
@@ -94,6 +97,7 @@ interface ActiveWorkspace {
   plan: PlanService;
   replay: ReplayService;
   history: HistoryService;
+  integration: HistoryIntegrationService;
   unsubscribe: () => void;
   closing: boolean;
 }
@@ -138,6 +142,7 @@ function toSessionView(opened: OpenedWorkspace): SessionView {
  */
 export class AppController {
   private active: ActiveWorkspace | null = null;
+  private integrationOutput: { abort: AbortController; result: Promise<string> } | null = null;
   private importAbort: AbortController | null = null;
   private pendingLogs: ExecutionLogRecord[] = [];
   private logTimer: NodeJS.Timeout | null = null;
@@ -393,6 +398,86 @@ export class AppController {
   }
 
   /**
+   * 1. 処理名: 統合用編集元の追加
+   * 2. 処理概要: 計画で使用できるローカルリポジトリを登録する。
+   * 3. 実装理由: セッション変更をリプレイ等と直列に処理するため。
+   * @param path ローカルリポジトリ
+   * @returns 登録情報
+   */
+  addIntegrationSource(path: string): Promise<IntegrationSource> {
+    return this.queue.run(() => this.require().integration.addSource(path));
+  }
+
+  /**
+   * 1. 処理名: 追加編集元の削除
+   * 2. 処理概要: 計画中の登録と作業用ミラーを削除する。
+   * 3. 実装理由: 他の変更操作と直列に反映するため。
+   * @param id 追加編集元 ID
+   * @returns 削除の完了
+   */
+  removeIntegrationSource(id: string): Promise<void> {
+    return this.queue.run(async () => {
+      const active = this.require();
+      await this.stopDryRuns();
+      await active.history.closeAdditionalSource(id);
+      await active.integration.removeSource(id);
+    });
+  }
+
+  /**
+   * 1. 処理名: 通常のリプレイで行う統合の設定
+   * 2. 処理概要: 予測上の A と追加編集元をつなぐ設定を保存する。
+   * 3. 実装理由: レシピと同じドライラン・リプレイの流れから使えるようにするため。
+   * @param request 統合設定
+   * @returns 保存の完了
+   */
+  configureIntegration(request: HistoryIntegrationRequest): Promise<void> {
+    return this.queue.run(() => this.require().integration.configure(request));
+  }
+
+  /**
+   * 1. 処理名: 統合のドライランと保存
+   * 2. 処理概要: 統合範囲を検査して現在の計画に保存する。
+   * 3. 実装理由: 検査と保存を一つの操作にして途中の計画を残さないため。
+   * @param request 統合設定
+   * @returns 履歴の予測
+   */
+  saveIntegration(request: HistoryIntegrationRequest): Promise<IntegrationPreview> {
+    return this.queue.run(() => this.require().integration.savePlan(request));
+  }
+
+  /**
+   * 1. 処理名: 保存済み統合の出力
+   * 2. 処理概要: 計画済みの統合ブランチを独立したリポジトリに出力する。
+   * 3. 実装理由: 出力中に別の計画へ切り替わらないようにするため。
+   * @returns 出力リポジトリのパス
+   */
+  publishIntegration(): Promise<string> {
+    if (this.integrationOutput !== null) return this.integrationOutput.result;
+    const active = this.require();
+    const abort = new AbortController();
+    const result = this.queue.run(() => {
+      if (active !== this.active || active.closing) throw new AppError('BUSY', 'ワークスペースを切り替えています');
+      return active.integration.publish(abort.signal);
+    });
+    this.integrationOutput = { abort, result };
+    const clear = (): void => {
+      this.integrationOutput = null;
+    };
+    void result.then(clear, clear);
+    return result;
+  }
+
+  /**
+   * 1. 処理名: 統合出力の中止
+   * 2. 処理概要: 進行中の統合検証を止める。
+   * 3. 実装理由: 出力操作の完了待ちキューを経由せずに中断するため。
+   */
+  cancelIntegrationOutput(): void {
+    this.integrationOutput?.abort.abort(new Error('統合出力を中止しました'));
+  }
+
+  /**
    * 1. 処理名: Dry-Run
    * 2. 処理概要: 編集中（未保存可）のレシピで影響範囲を予測する。直前と同じレシピなら前回の結果を返す。
    * 3. 実装理由: 保存前に影響を確認できるようにし、影響プレビューと予測グラフで同じ計算を繰り返さないため。
@@ -446,7 +531,7 @@ export class AppController {
   private dryRunJob(recipe: RewriteRecipe): DryRunJob {
     const active = this.require();
     if (active.closing) throw new AppError('BUSY', 'ワークスペースを閉じています');
-    const key = JSON.stringify(recipe);
+    const key = JSON.stringify([recipe, active.opened.store.current.historyIntegration?.request]);
     if (this.lastDryRun?.key === key && !this.lastDryRun.abort.signal.aborted) return this.lastDryRun;
     const abort = new AbortController();
     let progress: DryRunProgress = { phase: 'preparing' };
@@ -790,9 +875,11 @@ export class AppController {
    */
   async shutdown(): Promise<void> {
     this.cancelImport();
+    this.cancelIntegrationOutput();
     const active = this.active;
     if (active) {
       active.closing = true;
+      await this.integrationOutput?.result.catch(() => undefined);
       await this.stopDryRuns();
       active.replay.requestPause();
       active.unsubscribe();
@@ -815,13 +902,19 @@ export class AppController {
     const { git, killer, platform, now, newId } = this.deps;
     const unsubscribeSession = opened.store.subscribe(() => this.publishSession(toSessionView(opened)));
     const unsubscribeLog = opened.logger.subscribe((record) => this.queueLog(record));
-    const plan = new PlanService({ git, workspace: opened });
+    const integration = new HistoryIntegrationService(git, opened, { killer, platform, newId });
+    const plan = new PlanService({
+      git,
+      workspace: opened,
+      predictIntegration: integration.addPrediction.bind(integration),
+    });
     this.lastDryRun = null;
     this.active = {
       opened,
       closing: false,
       plan,
-      replay: new ReplayService({ git, workspace: opened, killer, platform, now, newId }),
+      replay: new ReplayService({ git, workspace: opened, killer, platform, now, newId, integration }),
+      integration,
       history: new HistoryService({ git, workspace: opened, plan, predict: (recipe) => this.dryRun(recipe) }),
       unsubscribe: () => {
         unsubscribeSession();

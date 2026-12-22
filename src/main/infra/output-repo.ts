@@ -43,7 +43,7 @@ export type { WorktreeChange };
  * @param branch 初期ブランチ名
  */
 export async function initOutputRepository(git: GitCli, layout: WorkspaceLayout, branch: string): Promise<void> {
-  await git.run(['init', '-q', '-b', branch, '--', layout.outputRepo], { cwd: layout.root });
+  await git.run(['init', '-q', '--object-format=sha1', '-b', branch, '--', layout.outputRepo], { cwd: layout.root });
   for (const [key, value] of OUTPUT_REPO_CONFIG) {
     await git.run(['config', '--local', key, value], { cwd: layout.outputRepo });
   }

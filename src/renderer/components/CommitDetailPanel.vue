@@ -15,13 +15,14 @@ const props = withDefaults(defineProps<{
   index: number | null;
   title?: string;
   predicted?: boolean;
+  integrated?: boolean;
   externalFileView?: boolean;
   activeTab?: 'metadata' | 'files' | null;
   /** 2コミット比較の比較元（Ctrl+クリックで選んだ行）。 */
   compareFrom: number | null;
   /** 対応比較に使う左側の行（比較表示時のみ）。 */
   correspondenceIndex: number | null;
-}>(), { title: '', predicted: false, externalFileView: false, activeTab: null });
+}>(), { title: '', predicted: false, integrated: false, externalFileView: false, activeTab: null });
 
 const emit = defineEmits<{ selectFile: [selection: FileSelection] }>();
 
@@ -33,6 +34,9 @@ type DiffEntry = Pick<FileChangeEntry, 'path' | 'oldPath' | 'oldBlob' | 'newBlob
 const fileSelection = ref<FileSelection | null>(null);
 const selectedPath = ref<string | null>(null);
 const fileFilter = ref<'rewrite' | 'source' | 'all'>('source');
+watch(() => props.integrated, (integrated) => {
+  if (integrated && fileFilter.value === 'rewrite') fileFilter.value = 'source';
+});
 const fileFilterName = useId();
 const snapshot = ref<FileChangeEntry[] | null>(null);
 const treeError = ref<string | null>(null);
@@ -65,6 +69,26 @@ const fileRows = computed(() => {
 });
 const error = ref<string | null>(null);
 const content = ref<HTMLElement | null>(null);
+const metadataPane = ref<HTMLElement | null>(null);
+const filesPane = ref<HTMLElement | null>(null);
+const metadataScroll = defineModel<{ top: number; left: number }>('metadataScroll', { default: () => ({ top: 0, left: 0 }) });
+const filesScroll = defineModel<{ top: number; left: number }>('filesScroll', { default: () => ({ top: 0, left: 0 }) });
+watch([metadataPane, filesPane, () => props.activeTab, detail, fileRows], () => {
+  if (props.activeTab !== 'files') metadataPane.value?.scrollTo(metadataScroll.value);
+  if (props.activeTab !== 'metadata') filesPane.value?.scrollTo(filesScroll.value);
+}, { flush: 'post' });
+
+/**
+ * 1. 処理名: 中央ペインのスクロール位置
+ * 2. 処理概要: 変更後の縦横位置を保持する。
+ * 3. 実装理由: 選択中のペインのスクロールを復元するため。
+ * @param event スクロールイベント
+ * @returns 縦横の位置
+ */
+function panePosition(event: Event) {
+  const element = event.currentTarget as HTMLElement;
+  return { top: element.scrollTop, left: element.scrollLeft };
+}
 const DEFAULT_METADATA_RATIO = 0.55;
 const metadataRatio = ref(DEFAULT_METADATA_RATIO);
 let metadataOrigin = DEFAULT_METADATA_RATIO;
@@ -249,7 +273,9 @@ const statLabel = (entry: FileChangeEntry): string =>
       <section
         v-if="detail"
         v-show="activeTab !== 'files'"
+        ref="metadataPane"
         class="metadata-pane"
+        @scroll="metadataScroll = panePosition($event)"
       >
         <dl>
           <dt>SHA</dt>
@@ -290,11 +316,13 @@ const statLabel = (entry: FileChangeEntry): string =>
       />
       <section
         v-show="activeTab !== 'metadata'"
+        ref="filesPane"
         class="files-pane"
+        @scroll="filesScroll = panePosition($event)"
       >
         <fieldset class="file-filters">
           <legend>ファイルの表示範囲</legend>
-          <label><input
+          <label v-if="!integrated"><input
             v-model="fileFilter"
             type="radio"
             :name="fileFilterName"
@@ -307,7 +335,7 @@ const statLabel = (entry: FileChangeEntry): string =>
             :name="fileFilterName"
             value="source"
             data-testid="only-source-files"
-          >編集元の変更のみ</label>
+          >{{ integrated ? 'このコミットの変更' : '編集元の変更のみ' }}</label>
           <label><input
             v-model="fileFilter"
             type="radio"

@@ -1,4 +1,5 @@
 import type { IsoDateTime, Sha } from './common';
+import type { IntegrationSource, SavedHistoryIntegration } from './integration';
 import type { CommitMetadataOverride, RewriteRecipe } from './recipe';
 import type { VerificationConfig } from './verification';
 
@@ -116,6 +117,7 @@ export type PauseInfo =
  * 3. 実装理由: 進捗表示と中断・再開時の状態復元を一元管理するため。
  */
 export interface ReplayProgress {
+  integrationRefs?: RefMapEntry[];
   /** リプレイ開始時に固定したレシピ版数。 */
   recipeRevision: number;
   totalCommits: number;
@@ -188,6 +190,8 @@ export interface SessionFile {
   state: SessionState;
   stateChangedAt: IsoDateTime;
   source: SourceInfo;
+  additionalSources?: IntegrationSource[];
+  historyIntegration?: SavedHistoryIntegration;
   workspace: { repoDirName: string };
   recipe: RewriteRecipe;
   verification: VerificationConfig;

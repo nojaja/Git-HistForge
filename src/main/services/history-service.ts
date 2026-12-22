@@ -28,6 +28,7 @@ import { REPLACEMENT_BADGE_LABEL } from '@shared/types';
 import { createTwoFilesPatch } from 'diff';
 import { type ParsedCommit, parseCommit } from '../domain/commit-object';
 import { containsNulByte } from '../domain/content-class';
+import { topologicalSort } from '../domain/dag';
 import { EMPTY_TREE_SHA, type GitObjectReader, hashGitObject } from '../domain/git-object';
 import {
   buildCompareModel,
@@ -37,6 +38,7 @@ import {
   cellsFromPlan,
   cellsFromRecords,
   type EditedCell,
+  withIntegration,
 } from '../domain/history-compare';
 import { diffPredictedTrees, markFileReplacements, removedFilesOf, replacementsOf } from '../domain/predicted-diff';
 import { applyReplaceRules, compileReplaceRules, rulesForTarget } from '../domain/replace';
@@ -49,6 +51,7 @@ import {
   withLineCounts,
 } from '../domain/tree-changes';
 import { walkTreeDiff } from '../domain/tree-diff';
+import { additionalSourceMirror } from '../domain/workspace-layout';
 import { CatFileBatch } from '../infra/cat-file-batch';
 import type { GitCli } from '../infra/git-cli';
 import { readJsonl } from '../infra/jsonl-file';
@@ -117,9 +120,37 @@ interface HistoryView {
   /** 元コミット → 計画済みコミット（予測のみ）。 */
   plan: DryRunResult | null;
   planned: ReadonlyMap<Sha, PlannedCommit>;
+  /** 統合で追加する行の元 → 編集レシピの計画（予測のみ）。 */
+  integrationPlanned?: ReadonlyMap<Sha, IntegrationPlanned>;
   /** 元コミット → 確定記録（リプレイ・完了のみ）。 */
   records: Map<Sha, CommitMapRecord>;
   recipe: RewriteRecipe;
+  /** 追加編集元の読み取り先。 */
+  sourceMirror?: string;
+}
+
+/** 統合で追加する行の計画と、その元コミットがある編集元。 */
+interface IntegrationPlanned {
+  commit: PlannedCommit;
+  /** 追加編集元のコミットなら true（A の予測コミットを付け替えた行は false）。 */
+  added: boolean;
+}
+
+/**
+ * 1. 処理名: 統合行の計画の対応表
+ * 2. 処理概要: 追加編集元の元コミットと、A の予測コミットを、それぞれの編集レシピの計画に対応付ける。
+ * 3. 実装理由: 統合で取り込む履歴にも、通常の予測と同じ置換・削除の表示をするため。
+ * @param plan Dry-Run の結果
+ * @returns 統合行の元 → 計画
+ */
+function integrationPlannedOf(plan: DryRunResult): Map<Sha, IntegrationPlanned> {
+  const planned = new Map<Sha, IntegrationPlanned>();
+  for (const commit of plan.commits) {
+    if (commit.newSha) planned.set(commit.newSha, { commit, added: false });
+  }
+  // 追加編集元が A と同じコミットを持つ場合は、統合で取り込む側の計画を優先する
+  for (const commit of plan.integrationCommits ?? []) planned.set(commit.origSha, { commit, added: true });
+  return planned;
 }
 
 /** 一覧表示用のコミット情報。 */
@@ -193,6 +224,7 @@ export class HistoryService {
    */
   async open(request: OpenHistoryRequest): Promise<HistoryViewInfo> {
     const { plan: planService, workspace } = this.deps;
+    if (request.source === 'plan' && request.sourceId !== undefined) return this.openAdditionalSource(request.sourceId);
     const recipe = request.recipe ?? workspace.store.current.recipe;
     const repository = await planService.repositoryInfo();
     const order = await planService.order(recipe);
@@ -202,27 +234,126 @@ export class HistoryService {
       cells,
       refsByCommit: repository.refsByCommit,
     });
-    const pair = model[request.mode];
+    const integration = plan?.integration;
+    const scope = request.integrationScope ?? 'integrated';
+    const integrated = scope === 'before' ? undefined : this.integratedPair(model, cells, plan, scope === 'output');
+    const showIntegration = integrated !== undefined;
+    const mode = showIntegration ? 'independent' : request.mode;
+    const pair = integrated?.pair ?? model[mode];
+    const baseIndex =
+      integration && showIntegration ? pair.right.rows.findIndex(({ sha }) => sha === integration.base) : -1;
+    const integrationPlanned = integrated?.planned;
     const info: HistoryViewInfo = {
       viewId: this.nextViewId++,
       source: request.source,
-      mode: request.mode,
+      mode,
       left: { rowCount: pair.left.rows.length, laneCount: pair.left.layout.laneCount },
       right: {
         rowCount: pair.right.rows.length,
         laneCount: pair.right.layout.laneCount,
-        commitCount: model.independent.right.rows.length,
+        commitCount: showIntegration ? pair.right.rows.length : model.independent.right.rows.length,
       },
       predictionError,
+      ...(integration ? { integrationScope: scope } : {}),
+      ...(baseIndex >= 0 ? { integrationBaseIndex: baseIndex } : {}),
     };
     const planned = new Map(plan?.commits.map((commit) => [commit.origSha, commit]));
-    this.views.set(info.viewId, { info, pair, plan, planned, records, recipe });
+    this.remember({
+      info,
+      pair,
+      plan,
+      planned,
+      records,
+      recipe,
+      ...(integrationPlanned ? { integrationPlanned } : {}),
+    });
+    return info;
+  }
+
+  /**
+   * 1. 処理名: 統合込みの表示データ
+   * 2. 処理概要: 統合の予測がある場合に、統合で追加する行を編集レシピの計画と合わせて通常の予測へ重ねる。
+   * 3. 実装理由: 統合で取り込む履歴にも、文字列置換・ファイル削除の表示を通常の予測と同じ規則で付けるため。
+   * @param model 通常の表示データ
+   * @param cells 編集後の内容
+   * @param plan Dry-Run の結果
+   * @param allOutput すべての出力ブランチとタグを表示するか
+   * @returns 統合込みの左右と行の計画（統合の予測がなければ undefined）
+   */
+  private integratedPair(
+    model: CompareModel,
+    cells: ReadonlyMap<Sha, EditedCell>,
+    plan: DryRunResult | null,
+    allOutput: boolean,
+  ): { pair: ComparePair; planned: ReadonlyMap<Sha, IntegrationPlanned> } | undefined {
+    if (!plan?.integration) return undefined;
+    const planned = integrationPlannedOf(plan);
+    const pair = withIntegration(
+      model.independent,
+      cells,
+      plan.integration,
+      plan.refMap,
+      allOutput,
+      ({ from }) => planned.get(from)?.commit,
+    );
+    return { pair, planned };
+  }
+
+  /**
+   * 1. 処理名: 追加編集元の履歴を開く
+   * 2. 処理概要: 登録済みミラーの全ブランチを単独表示用に構築する。
+   * 3. 実装理由: 主編集元と同じグラフ・検索・詳細取得を使うため。
+   * @param sourceId 追加編集元ID
+   * @returns ビューの情報
+   */
+  private async openAdditionalSource(sourceId: string): Promise<HistoryViewInfo> {
+    const { workspace, plan } = this.deps;
+    const session = workspace.store.current;
+    const registered = session.additionalSources?.find((source) => source.id === sourceId);
+    if (!registered) throw notFound('追加した編集元が見つかりません');
+    const sourceMirror = additionalSourceMirror(workspace.layout, sourceId);
+    const repository = await plan.repositoryInfo(sourceMirror);
+    const order = topologicalSort(repository.dag, Object.values(registered.heads));
+    const pair = buildCompareModel({
+      original: order.map((sha) => ({ sha, parents: repository.dag.get(sha)?.parents ?? [] })),
+      refsByCommit: repository.refsByCommit,
+      cells: new Map(),
+    }).independent;
+    const info: HistoryViewInfo = {
+      viewId: this.nextViewId++,
+      source: 'plan',
+      sourceId,
+      mode: 'independent',
+      left: { rowCount: pair.left.rows.length, laneCount: pair.left.layout.laneCount },
+      right: { rowCount: 0, laneCount: 0 },
+      predictionError: null,
+    };
+    this.remember({
+      info,
+      pair,
+      sourceMirror,
+      plan: null,
+      planned: new Map(),
+      records: new Map(),
+      recipe: session.recipe,
+    });
+    return info;
+  }
+
+  /**
+   * 1. 処理名: ビューの登録
+   * 2. 処理概要: 新しいビューを保存し、上限を超えた場合は古いビューを解放する。
+   * 3. 実装理由: 表示方式によらず保持数を一定にするため。
+   * @param view 登録するビュー
+   */
+  private remember(view: HistoryView): void {
+    const { info } = view;
+    this.views.set(info.viewId, view);
     if (this.views.size > MAX_VIEWS) {
       const stale = [...this.views.values()].find((entry) => entry.info.predictionError && entry.info !== info);
       const id = stale?.info.viewId ?? this.views.keys().next().value;
       if (id !== undefined) this.views.delete(id);
     }
-    return info;
   }
 
   /**
@@ -256,9 +387,11 @@ export class HistoryService {
       rows.map(async (row) => {
         const summary = await this.summaryOf(view, request.side, row);
         const texts = [...row.refs];
+        if (row.integrated) texts.push(row.integrated.from, row.integrated.subject, row.integrated.authorName ?? '');
         if (summary) texts.push(summary.message, summary.parsed.author.name, summary.parsed.author.email);
         if (row.badges.includes('replacement')) texts.push(REPLACEMENT_BADGE_LABEL);
-        if (row.badges.includes('deletions') || this.hasRecipeDeletion(view, row.origSha)) texts.push('ファイル削除');
+        if (row.badges.includes('deletions') || (!row.integrated && this.hasRecipeDeletion(view, row.origSha)))
+          texts.push('ファイル削除');
         return matcher({ sha: row.sha, texts });
       }),
     );
@@ -278,16 +411,23 @@ export class HistoryService {
     const view = this.view(viewId);
     const row = view.pair[side].rows[index];
     if (!row?.sha) return null;
-    const summary = await this.summaryOf(view, side, row);
-    if (!summary) return null;
+    const summary = await this.viewSummary(view, side, row.sha);
     const parent = summary.parsed.parents[0] ?? EMPTY_TREE_SHA;
+    const integrated = row.integrated ? view.integrationPlanned?.get(row.integrated.from) : undefined;
+    const planned = this.plannedFor(view, row);
     const [files, sourceFiles] = await Promise.all([
       this.diffRows(view, side, parent, row.sha),
-      side === 'right' ? this.sourceChanges(view, row.origSha) : undefined,
+      side !== 'right' || (row.integrated && !integrated)
+        ? undefined
+        : this.sourceChanges(
+            integrated?.added ? (this.predictionMirror(view) ?? this.repoOf(view, 'left')) : this.repoOf(view, 'left'),
+            integrated?.commit.origSha ?? row.origSha,
+            planned,
+          ),
     ]);
     return {
       sha: row.sha,
-      ...(this.isPredicted(view, side) ? { origSha: row.origSha } : {}),
+      ...(this.isPredicted(view, side) && !row.integrated ? { origSha: row.origSha } : {}),
       parents: summary.parsed.parents,
       author: personInfo(summary.parsed.author),
       committer: personInfo(summary.parsed.committer),
@@ -295,22 +435,33 @@ export class HistoryService {
       refs: row.refs,
       files,
       ...(sourceFiles ? { sourceFiles } : {}),
-      ...this.annotatePlannedFiles(view, side, row.origSha, files),
+      ...this.annotatePlannedFiles(planned, side, files),
     };
   }
 
   /**
    * 編集元の第1親との差分を取得し、適用されたルールを対応付ける。
-   * @param view 履歴ビュー
+   * @param repo 編集元のミラー（統合で取り込む行は追加編集元）
    * @param sha 編集元コミット
+   * @param planned 編集レシピの計画
    * @returns 変更ファイル
    */
-  private async sourceChanges(view: HistoryView, sha: Sha): Promise<FileChangeEntry[]> {
-    const repo = this.repoOf(view, 'left');
+  private async sourceChanges(repo: string, sha: Sha, planned: PlannedCommit | undefined): Promise<FileChangeEntry[]> {
     const { parsed } = await this.summary(repo, sha);
     const files = await this.diffCommits(repo, parsed.parents[0] ?? EMPTY_TREE_SHA, sha);
-    this.annotatePlannedFiles(view, 'left', sha, files);
+    this.annotatePlannedFiles(planned, 'left', files);
     return files;
+  }
+
+  /**
+   * 行に対応する編集レシピの計画を返す。統合で追加する行は、取り込み元の計画を使う。
+   * @param view 履歴ビュー
+   * @param row 行
+   * @returns 計画（なければ undefined）
+   */
+  private plannedFor(view: HistoryView, row: CompareRow): PlannedCommit | undefined {
+    if (row.integrated) return view.integrationPlanned?.get(row.integrated.from)?.commit;
+    return view.planned.get(row.origSha);
   }
 
   /**
@@ -341,7 +492,7 @@ export class HistoryService {
         deleted: null,
       });
     });
-    this.annotatePlannedFiles(view, side, row.origSha, files);
+    this.annotatePlannedFiles(this.plannedFor(view, row), side, files);
     return files;
   }
 
@@ -362,7 +513,7 @@ export class HistoryService {
     const after = rows[to];
     if (!before || !after?.sha) return [];
     const files = await this.diffRows(view, side, before, after.sha);
-    this.annotatePlannedFiles(view, side, after.origSha, files);
+    this.annotatePlannedFiles(this.plannedFor(view, after), side, files);
     return files;
   }
 
@@ -542,6 +693,26 @@ export class HistoryService {
   }
 
   /**
+   * 1. 処理名: 追加編集元の履歴を閉じる
+   * 2. 処理概要: 該当するビューとキャッシュを破棄し、常駐 Git を終了する。
+   * 3. 実装理由: Windows でも作業用ミラーの削除前にファイルロックを解放するため。
+   * @param id 追加編集元 ID
+   * @returns 常駐 Git の終了
+   */
+  async closeAdditionalSource(id: string): Promise<void> {
+    const mirror = additionalSourceMirror(this.deps.workspace.layout, id);
+    for (const [viewId, view] of this.views) {
+      if (view.sourceMirror === mirror || view.plan?.integration?.sourceId === id) this.views.delete(viewId);
+    }
+    for (const key of this.summaries.keys()) {
+      if (key.startsWith(`${mirror}\0`) || key.endsWith(`\0${mirror}`)) this.summaries.delete(key);
+    }
+    const reader = this.readers.get(mirror);
+    this.readers.delete(mirror);
+    await reader?.close();
+  }
+
+  /**
    * 1. 処理名: 終了処理
    * 2. 処理概要: 常駐の cat-file プロセスを終了し、キャッシュを捨てる。
    * 3. 実装理由: ワークスペースを閉じる際にプロセスを残さないため。
@@ -627,7 +798,9 @@ export class HistoryService {
    */
   private repoOf(view: HistoryView, side: HistorySide): string {
     const { layout } = this.deps.workspace;
-    return side === 'left' || this.isPredicted(view, side) ? layout.sourceMirror : layout.outputRepo;
+    return side === 'left' || this.isPredicted(view, side)
+      ? (view.sourceMirror ?? layout.sourceMirror)
+      : layout.outputRepo;
   }
 
   /**
@@ -648,9 +821,10 @@ export class HistoryService {
       sha: row.sha,
       origSha: row.origSha,
       placeholder: row.placeholder,
-      subject: summary?.message.split('\n', 1)[0] ?? '',
-      authorName: summary?.parsed.author.name ?? '',
-      authorTime: summary ? unixTime(summary.parsed.author.date) : null,
+      subject: row.integrated?.subject ?? summary?.message.split('\n', 1)[0] ?? '',
+      authorName: row.integrated?.authorName ?? summary?.parsed.author.name ?? '',
+      authorTime: summary ? unixTime(summary.parsed.author.date) : (row.integrated?.authorTime ?? null),
+      ...(row.integrated ? { integration: true } : {}),
       refs: row.refs,
       layout: sideData.layout.rows[index] ?? { lane: null, color: null, isMerge: false, hasRefs: false, segments: [] },
       badges: side === 'left' && this.hasRecipeDeletion(view, row.origSha) ? ['deletions', ...row.badges] : row.badges,
@@ -679,6 +853,7 @@ export class HistoryService {
    * @returns コミット情報または null
    */
   private summaryOf(view: HistoryView, side: HistorySide, row: CompareRow): Promise<CommitSummary | null> {
+    if (row.integrated) return Promise.resolve(null);
     if (row.sha === null) return Promise.resolve(null);
     return this.viewSummary(view, side, row.sha);
   }
@@ -691,8 +866,9 @@ export class HistoryService {
    * @returns コミット概要
    */
   private viewSummary(view: HistoryView, side: HistorySide, sha: Sha): Promise<CommitSummary> {
-    const object = this.isPredicted(view, side) && view.plan && this.deps.plan.predictedObject(view.plan, sha);
-    if (!object) return this.summary(this.repoOf(view, side), sha);
+    const predicted = this.isPredicted(view, side);
+    const object = predicted && view.plan && this.deps.plan.predictedObject(view.plan, sha);
+    if (!object) return this.summary(this.repoOf(view, side), sha, predicted ? this.predictionMirror(view) : undefined);
     const parsed = parseCommit(object.content);
     return Promise.resolve({ parsed, message: parsed.message.toString('utf8') });
   }
@@ -703,14 +879,17 @@ export class HistoryService {
    * 3. 実装理由: スクロールのたびに同じコミットを読み直さないため。
    * @param repo リポジトリ
    * @param sha コミット
+   * @param additional 追加編集元の読み取り先
    * @returns コミット情報
    */
-  private summary(repo: string, sha: Sha): Promise<CommitSummary> {
-    const key = `${repo}\0${sha}`;
+  private summary(repo: string, sha: Sha, additional?: string): Promise<CommitSummary> {
+    const key = additional ? `${repo}\0${sha}\0${additional}` : `${repo}\0${sha}`;
     let cached = this.summaries.get(key);
     if (!cached) {
+      const fallback = additional ? this.reader(additional) : undefined;
       cached = this.reader(repo)
         .read(sha)
+        .then((object) => object ?? fallback?.read(sha))
         .then((object) => {
           if (object?.type !== 'commit') throw new Error(`コミットを読めません: ${sha}`);
           const parsed = parseCommit(object.content);
@@ -721,6 +900,20 @@ export class HistoryService {
       this.summaries.set(key, cached);
     }
     return cached;
+  }
+
+  /**
+   * 1. 処理名: 統合予測の追加編集元
+   * 2. 処理概要: 予測を作った時点の追加編集元ミラーを参照する。
+   * 3. 実装理由: 統合後の親やファイル内容を対応する読み取り専用のミラーから取得するため。
+   * @param view ビュー
+   * @returns 追加編集元ミラーのパス
+   */
+  private predictionMirror(view: HistoryView): string | undefined {
+    const id = view.plan?.integration?.sourceId;
+    return id && view.info.integrationScope !== 'before'
+      ? additionalSourceMirror(this.deps.workspace.layout, id)
+      : undefined;
   }
 
   /**
@@ -746,7 +939,15 @@ export class HistoryService {
    */
   private predictionReader(view: HistoryView): GitObjectReader {
     const mirror = this.reader(this.deps.workspace.layout.sourceMirror);
-    return { read: async (sha) => (view.plan && this.deps.plan.predictedObject(view.plan, sha)) || mirror.read(sha) };
+    const path = this.predictionMirror(view);
+    const additional = path ? this.reader(path) : undefined;
+    return {
+      read: async (sha) =>
+        (view.plan && this.deps.plan.predictedObject(view.plan, sha)) ||
+        (await mirror.read(sha)) ||
+        additional?.read(sha) ||
+        null,
+    };
   }
 
   /**
@@ -776,7 +977,10 @@ export class HistoryService {
       repo: this.repoOf(view, side.side),
       path: side.path,
       blob: side.blob,
-      ...(this.isPredicted(view, side.side) ? { reader: this.predictionReader(view) } : {}),
+      // 統合で取り込む行の編集元の blob は追加編集元にあるため、左側も予測の読み出し口で読む
+      ...(this.isPredicted(view, side.side) || (view.plan && this.predictionMirror(view))
+        ? { reader: this.predictionReader(view) }
+        : {}),
     };
   }
 
@@ -870,19 +1074,16 @@ export class HistoryService {
 
   /**
    * レシピが影響したファイルを照合し、予測の差分に現れない削除と置換も返す。
-   * @param view ビュー
+   * @param planned 編集レシピの計画
    * @param side 左右
-   * @param sha 元コミット
    * @param files コミット間の変更ファイル（該当行を更新する）
    * @returns 別途表示するファイル
    */
   private annotatePlannedFiles(
-    view: HistoryView,
+    planned: PlannedCommit | undefined,
     side: HistorySide,
-    sha: Sha,
     files: FileChangeEntry[],
   ): Pick<CommitDetail, 'otherReplacements' | 'removedFiles'> {
-    const planned = view.planned.get(sha);
     if (!planned) return {};
     const otherReplacements = markFileReplacements(files, replacementsOf(planned.changedFiles), side === 'left');
     const removed = removedFilesOf(planned.changedFiles);

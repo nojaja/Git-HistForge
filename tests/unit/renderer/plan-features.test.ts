@@ -27,6 +27,15 @@ const PATH_QUERY = '[data-testid="path-query"]';
 const PATH_SEARCH = '[data-testid="path-search"]';
 const SEARCH_PATHS = 'plan:searchPaths';
 const ADD_ALL_PATHS = '[data-testid="add-all-paths"]';
+const SOURCE_GRAPH = '[aria-label="編集元"]';
+const GRAPH_ROW = '[data-testid="graph-row"]';
+const SET_INTEGRATION_START = '[data-testid="set-integration-start"]';
+const SET_INTEGRATION_BASE = '[data-testid="set-integration-base"]';
+const PREDICTION_TAB = '[data-testid="history-tab-right"]';
+const PREDICTION_GRAPH = '[aria-label="予測"]';
+const DRY_RUN = '[data-testid="dry-run"]';
+const GRAPH_VIEWPORT = '.graph-viewport';
+const OPEN_HISTORY = 'history:open';
 
 /**
  * 履歴の1行を作る。
@@ -125,7 +134,7 @@ function dryRunResult(commits: PlannedCommit[]): DryRunResult {
  */
 function installApi(handlers: FakeHandlers = {}): FakeApi {
   const api = createFakeApi({
-    'history:open': historyInfo,
+    [OPEN_HISTORY]: historyInfo,
     'history:rows': (request: HistoryRowsRequest) => ROWS.slice(request.start, request.start + request.count),
     'history:search': () => [],
     'plan:validate': () => [],
@@ -166,13 +175,172 @@ describe('Plan 画面の補助機能', () => {
   beforeEach(() => setActivePinia(createPinia()));
   afterEach(() => setApi(null));
 
+  it('追加した編集元のグラフと主編集元の詳細から統合範囲を設定する', async () => {
+    const person = { name: 'Alice', email: 'alice@example.test', date: '1700000000 +0000' };
+    const api = installApi({
+      [OPEN_HISTORY]: ({ sourceId }) => ({
+        ...historyInfo(),
+        ...(sourceId ? { sourceId, mode: 'independent' as const } : {}),
+      }),
+      'dialog:selectDirectory': () => 'C:/exported',
+      'plan:addIntegrationSource': () => ({ id: 'added', name: 'exported', heads: { main: SHA_C } }),
+      'history:detail': (_viewId, _side, index) => ({
+        sha: ROWS[index]?.sha ?? SHA_A, parents: [], author: person, committer: person,
+        message: 'commit', refs: [], files: [],
+      }),
+      'plan:configureIntegration': () => undefined,
+      'plan:removeIntegrationSource': () => undefined,
+    });
+    const wrapper = await mountPlan();
+    await wrapper.get('[data-testid="history-tab-add"]').trigger('click');
+    const form = wrapper.get('.main-pane');
+    await form.get('[data-testid="integration-browse"]').trigger('click');
+    await flushPromises();
+    expect(api.calls.some(({ channel }) => channel === 'plan:addIntegrationSource')).toBe(false);
+    expect(form.get<HTMLButtonElement>('[data-testid="integration-add"]').element.disabled).toBe(false);
+    await form.get('form').trigger('submit');
+    await flushPromises();
+    expect(api.calls.some(({ channel, args }) => channel === OPEN_HISTORY && (args[0] as { sourceId?: string }).sourceId === 'added')).toBe(true);
+    await wrapper.get('[data-testid="plan-tab-integration"]').trigger('click');
+    expect(wrapper.get<HTMLInputElement>('[data-testid="integration-start"]').element.value).toBe('');
+    const addedGraph = wrapper.get('[aria-label="exported"]');
+    await addedGraph.findAll(GRAPH_ROW)[1]?.trigger('click');
+    await flushPromises();
+    await form.get(SET_INTEGRATION_START).trigger('click');
+    await addedGraph.get(GRAPH_ROW).trigger('click');
+    await flushPromises();
+    await form.get('[data-testid="set-integration-end"]').trigger('click');
+    const addedViewport = addedGraph.get<HTMLElement>(GRAPH_VIEWPORT);
+    addedViewport.element.scrollTop = 36;
+    await addedViewport.trigger('scroll');
+    await wrapper.get(PREDICTION_TAB).trigger('click');
+    await flushPromises();
+    await wrapper.get(PREDICTION_GRAPH).get(GRAPH_ROW).trigger('click');
+    await flushPromises();
+    await form.get(SET_INTEGRATION_BASE).trigger('click');
+    const metadata = form.get<HTMLElement>('.metadata-pane');
+    metadata.element.scrollTop = 45;
+    await metadata.trigger('scroll');
+    await form.get('[data-testid="main-tab-files"]').trigger('click');
+    await form.get('[data-testid="main-tab-metadata"]').trigger('click');
+    expect(metadata.element.scrollTop).toBe(45);
+    await wrapper.get('[data-testid="integration-branch"]').setValue('integrated');
+    await wrapper.get('[data-testid="integration-save"]').trigger('click');
+    await flushPromises();
+    expect(api.calls).toContainEqual({
+      channel: 'plan:configureIntegration',
+      args: [{ mode: 'primary-tail', usePrediction: true, sourceId: 'added', base: SHA_A, start: SHA_B, end: SHA_A, sourceBranch: '', branch: 'integrated' }],
+    });
+    await wrapper.get('[data-testid="integration-mode"]').setValue('added-tail');
+    expect(wrapper.find('[data-testid="integration-end"]').exists()).toBe(false);
+    await wrapper.get('button[title="exported"]').trigger('click');
+    await flushPromises();
+    const reopened = wrapper.get('[aria-label="exported"]');
+    expect(reopened.get<HTMLElement>(GRAPH_VIEWPORT).element.scrollTop).toBe(36);
+    await reopened.get(GRAPH_ROW).trigger('click');
+    await flushPromises();
+    expect(form.get(SET_INTEGRATION_BASE).text()).toContain('この直後につなぐ');
+    await form.get(SET_INTEGRATION_BASE).trigger('click');
+    expect(wrapper.get<HTMLInputElement>('[data-testid="integration-base"]').element.value).toBe(SHA_A);
+    await wrapper.get('[data-testid="integration-destination"]').setValue('main');
+    expect(wrapper.find('[data-testid="integration-branch"]').exists()).toBe(false);
+    await wrapper.get(PREDICTION_TAB).trigger('click');
+    await flushPromises();
+    await wrapper.get(PREDICTION_GRAPH).get(GRAPH_ROW).trigger('click');
+    await flushPromises();
+    await form.get(SET_INTEGRATION_START).trigger('click');
+    await wrapper.get('[data-testid="integration-save"]').trigger('click');
+    await flushPromises();
+    expect(api.calls).toContainEqual({
+      channel: 'plan:configureIntegration',
+      args: [{ mode: 'added-tail', usePrediction: true, sourceId: 'added', base: SHA_A, start: SHA_A, sourceBranch: '', branch: 'main', targetBranch: 'main' }],
+    });
+    wrapper.unmount();
+  });
+
+  it('ドライランで予測を開き直し、統合の接続位置までスクロールする', async () => {
+    let analyzed = false;
+    const api = installApi({
+      [OPEN_HISTORY]: ({ integrationScope }) => ({
+        ...historyInfo(),
+        integrationScope: integrationScope ?? 'integrated',
+        right: { rowCount: 300, laneCount: 2 },
+        ...(analyzed ? { integrationBaseIndex: 180 } : {}),
+      }),
+      'plan:dryRun': () => {
+        analyzed = true;
+        return { ...dryRunResult([]), integration: { sourceId: 'added', base: SHA_C, commits: [], branches: {} } };
+      },
+    });
+    const wrapper = await mountPlan();
+    await wrapper.get(PREDICTION_TAB).trigger('click');
+    const scope = wrapper.get<HTMLSelectElement>('select[aria-label="予測の表示範囲"]');
+    await scope.setValue('before');
+    await flushPromises();
+    expect(api.calls.filter(({ channel }) => channel === OPEN_HISTORY).at(-1)?.args[0]).toMatchObject({
+      integrationScope: 'before',
+    });
+    await wrapper.get(DRY_RUN).trigger('click');
+    await flushPromises();
+    expect(scope.element.value).toBe('integrated');
+    const viewport = wrapper.get(PREDICTION_GRAPH).get<HTMLElement>(GRAPH_VIEWPORT);
+    expect(viewport.element.scrollTop).toBeGreaterThan(0);
+    expect(wrapper.text()).toContain('接続位置へ移動');
+    wrapper.unmount();
+  });
+
+  it('統合後のコミットをクリックして詳細と変更ファイルを表示する', async () => {
+    const person = { name: 'Alice', email: 'alice@example.test', date: '1700000000 +0000' };
+    const api = installApi({
+      [OPEN_HISTORY]: () => ({ ...historyInfo(), mode: 'independent', integrationScope: 'integrated' }),
+      'history:rows': ({ start, count, side }) => ROWS.slice(start, start + count).map((row) => side === 'right'
+        ? { ...row, counterpart: null, integration: true }
+        : row),
+      'history:detail': () => ({
+        sha: SHA_A, parents: [SHA_B], author: person, committer: person,
+        message: '統合後のコミット本文', refs: [],
+        files: [{ path: 'after.txt', status: 'A', oldPath: null, oldBlob: null, newBlob: SHA_C, added: 1, deleted: 0 }],
+      }),
+    });
+    const wrapper = await mountPlan();
+    await wrapper.get(PREDICTION_TAB).trigger('click');
+    await flushPromises();
+    const row = wrapper.get(PREDICTION_GRAPH).get<HTMLButtonElement>(GRAPH_ROW);
+    expect(row.element.disabled).toBe(false);
+    await row.trigger('click');
+    await flushPromises();
+    expect(wrapper.get('.metadata-pane').text()).toContain('統合後のコミット本文');
+    expect(api.calls.filter(({ channel }) => channel === 'history:detail').map(({ args }) => args.slice(1))).toEqual([['right', 0]]);
+    await wrapper.get('[data-testid="main-tab-files"]').trigger('click');
+    expect(wrapper.get('.file-link').text()).toContain('after.txt');
+    expect(wrapper.find('[data-testid="squash"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('追加編集元を要求したとき主編集元の応答を誤表示しない', async () => {
+    const api = installApi();
+    const wrapper = await mountPlan();
+    const view = useSessionStore().view;
+    if (view) view.session.additionalSources = [{ id: 'additional', name: 'saved-source', heads: { main: SHA_B } }];
+    await flushPromises();
+    await wrapper.get('button[title="saved-source"]').trigger('click');
+    await flushPromises();
+    expect(api.calls).toContainEqual({
+      channel: OPEN_HISTORY,
+      args: [{ source: 'plan', mode: 'independent', sourceId: 'additional' }],
+    });
+    expect(wrapper.find('[aria-label="saved-source"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="history-error"]').text()).toContain('再起動');
+    wrapper.unmount();
+  });
+
   it('ドライラン解析が成功すると予測グラフを単独表示する', async () => {
     installApi({ 'plan:dryRun': () => dryRunResult([]) });
     const wrapper = await mountPlan();
-    const source = '[aria-label="編集元"]';
+    const source = SOURCE_GRAPH;
     const prediction = '[aria-label="予測"]';
     expect(wrapper.find(source).exists()).toBe(true);
-    await wrapper.get('[data-testid="dry-run"]').trigger('click');
+    await wrapper.get(DRY_RUN).trigger('click');
     await flushPromises();
     expect(wrapper.find(source).exists()).toBe(false);
     expect(wrapper.find(prediction).exists()).toBe(true);

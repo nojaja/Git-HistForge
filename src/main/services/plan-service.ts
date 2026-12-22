@@ -54,6 +54,12 @@ export class PlanError extends Error {
 export interface PlanServiceDeps {
   git: GitCli;
   workspace: OpenedWorkspace;
+  predictIntegration?: (
+    result: DryRunResult,
+    objects: Map<Sha, GitObject>,
+    recipe: RewriteRecipe,
+    signal?: AbortSignal,
+  ) => Promise<void>;
 }
 
 /** ミラーから読んだリポジトリの情報。 */
@@ -169,7 +175,7 @@ function reportCommitProgress(total: number, options: DryRunOptions): (processed
  */
 export class PlanService {
   private readonly predictedObjects = new WeakMap<DryRunResult, Map<Sha, GitObject>>();
-  private repository: Promise<RepositoryInfo> | null = null;
+  private readonly repositories = new Map<string, Promise<RepositoryInfo>>();
   private historyPaths: Promise<string[]> | null = null;
 
   /**
@@ -184,15 +190,19 @@ export class PlanService {
    * 1. 処理名: リポジトリ情報の取得
    * 2. 処理概要: ミラーの DAG と参照を読み、以降は同じ結果を返す。
    * 3. 実装理由: ミラーは取り込み後に変化しないため、検証・Dry-Run のたびに読み直さないようにするため。
+   * @param mirror 読み取り先のミラー
    * @returns リポジトリ情報
    */
-  private loadRepository(): Promise<RepositoryInfo> {
-    this.repository ??= (async () => {
-      const mirror = this.deps.workspace.layout.sourceMirror;
+  private loadRepository(mirror = this.deps.workspace.layout.sourceMirror): Promise<RepositoryInfo> {
+    const cached = this.repositories.get(mirror);
+    if (cached) return cached;
+    const pending = (async () => {
       const [dag, refs] = await Promise.all([readDag(this.deps.git, mirror), readRefsSnapshot(this.deps.git, mirror)]);
       return { dag, refs, refsByCommit: indexRefsByCommit(refs) };
     })();
-    return this.repository;
+    this.repositories.set(mirror, pending);
+    void pending.catch(() => this.repositories.delete(mirror));
+    return pending;
   }
 
   /**
@@ -221,10 +231,11 @@ export class PlanService {
    * 1. 処理名: ミラーのリポジトリ情報
    * 2. 処理概要: ソースミラーの DAG・参照スナップショット・コミット別の参照名を返す（初回のみ読み込む）。
    * 3. 実装理由: 履歴グラフの表示に、計画と同じ DAG・参照を使うため。
+   * @param mirror 読み取り先。省略時は主編集元
    * @returns リポジトリ情報
    */
-  repositoryInfo(): Promise<RepositoryInfo> {
-    return this.loadRepository();
+  repositoryInfo(mirror?: string): Promise<RepositoryInfo> {
+    return this.loadRepository(mirror);
   }
 
   /**
@@ -369,6 +380,7 @@ export class PlanService {
       blocked: warnings.some((warning) => warning.severity === 'error'),
     };
     this.predictedObjects.set(result, objects);
+    await this.deps.predictIntegration?.(result, objects, recipe, signal);
     return result;
   }
 

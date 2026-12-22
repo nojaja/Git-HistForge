@@ -26,6 +26,7 @@ const props = withDefaults(
     checked?: ((row: HistoryRow) => boolean) | null;
     checkHeader?: string;
     scrollTop?: number;
+    scrollLeft?: number;
     /** 表示の識別子（変わったら表示範囲の行を取り直す）。 */
     viewKey?: number | string;
   }>(),
@@ -41,6 +42,7 @@ const props = withDefaults(
     checked: null,
     checkHeader: '',
     scrollTop: 0,
+    scrollLeft: 0,
     viewKey: 0,
   },
 );
@@ -49,6 +51,7 @@ const emit = defineEmits<{
   select: [index: number, withCtrl: boolean];
   check: [index: number, checked: boolean];
   'update:scrollTop': [value: number];
+  'update:scrollLeft': [value: number];
   close: [];
 }>();
 
@@ -109,10 +112,15 @@ watch(
     localScroll.value = value;
   },
 );
+watch(() => props.scrollLeft, (value) => {
+  if (viewport.value) viewport.value.scrollLeft = value;
+});
 
 onMounted(() => {
   const element = viewport.value;
   if (!element) return;
+  element.scrollTop = props.scrollTop;
+  element.scrollLeft = props.scrollLeft;
   const measure = (): void => {
     viewportHeight.value = Math.max(0, element.clientHeight - (header.value?.offsetHeight ?? 0));
   };
@@ -133,6 +141,7 @@ function onScroll(event: Event): void {
   const target = event.target as HTMLElement;
   localScroll.value = target.scrollTop;
   emit('update:scrollTop', target.scrollTop);
+  emit('update:scrollLeft', target.scrollLeft);
 }
 
 /**

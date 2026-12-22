@@ -1,4 +1,5 @@
 import type { GitRawDate, Sha } from './common';
+import type { IntegratedCommit } from './integration';
 import type { FileReplacement } from './plan';
 import type { RewriteRecipe } from './recipe';
 
@@ -52,6 +53,8 @@ export type RowPlaceholder = 'squashed' | 'dropped' | 'pending';
 
 /** 履歴グラフの1行。 */
 export interface HistoryRow {
+  /** 統合で追加される行。 */
+  integration?: boolean;
   index: number;
   /** 表示するコミット（空欄行は null）。予測グラフでは予測した新 SHA。 */
   sha: Sha | null;
@@ -72,21 +75,42 @@ export interface HistoryRow {
   counterpart: number | null;
 }
 
+/** 接続点と生成履歴のプレビュー。 */
+export interface IntegrationPreview {
+  commits: IntegratedCommit[];
+  branches?: Record<string, string>;
+  base?: string;
+  changes: Array<{ status: string; path: string }>;
+  graph: { rows: HistoryRow[]; laneCount: number };
+}
+
+/** 履歴統合を設定した計画での予測グラフの表示範囲。 */
+export type IntegrationHistoryScope = 'integrated' | 'output' | 'before';
+
 /** 履歴ビューを開く要求。 */
 export interface OpenHistoryRequest {
   source: HistorySource;
+  /** 計画で閲覧する追加編集元。 */
+  sourceId?: string;
   mode: 'aligned' | 'independent';
   /** 予測グラフに使う編集中のレシピ（source: 'plan' のみ。省略時は保存済みのレシピ）。 */
   recipe?: RewriteRecipe;
+  integrationScope?: IntegrationHistoryScope;
 }
 
 /** 開いた履歴ビューの情報。 */
 export interface HistoryViewInfo {
   viewId: number;
   source: HistorySource;
+  /** このビューで実際に参照する追加編集元。 */
+  sourceId?: string;
   mode: 'aligned' | 'independent';
   left: { rowCount: number; laneCount: number };
   right: { rowCount: number; laneCount: number; commitCount?: number };
+  /** 統合設定を反映したドライランがある場合の表示範囲。 */
+  integrationScope?: IntegrationHistoryScope;
+  /** 統合後の予測上で先に残した履歴の接続位置。 */
+  integrationBaseIndex?: number;
   /** 予測グラフを作れなかった理由（レシピにエラーがある等）。 */
   predictionError: string | null;
 }

@@ -17,6 +17,31 @@ export interface WorkspaceLayout {
 
 /** 出力リポジトリの core.hooksPath（作業ツリーのルートからの相対パス）。 */
 export const EMPTY_HOOKS_RELATIVE = '.git/histforge-empty-hooks';
+export const ADDITIONAL_MIRRORS_DIR = '.source-mirrors';
+
+/**
+ * 1. 処理名: 統合用ディレクトリIDの検査
+ * 2. 処理概要: UUID 形式を確認してパス要素として返す。
+ * 3. 実装理由: 保存されたIDからワークスペース外のパスを参照しないため。
+ * @param id 保存された識別子
+ * @returns 検査済みの識別子
+ */
+export function integrationDirectoryId(id: string): string {
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)) throw new Error('履歴統合の識別子が不正です');
+  return id;
+}
+
+/**
+ * 1. 処理名: 追加編集元のパス
+ * 2. 処理概要: 登録済みのIDに対応するミラーを求める。
+ * 3. 実装理由: 履歴閲覧と統合準備で同じ読み取り先を使うため。
+ * @param layout ワークスペースのパス
+ * @param id 登録済みの編集元ID
+ * @returns ミラーのパス
+ */
+export function additionalSourceMirror(layout: WorkspaceLayout, id: string): string {
+  return join(layout.root, ADDITIONAL_MIRRORS_DIR, integrationDirectoryId(id));
+}
 
 /**
  * 1. 処理名: ワークスペースのパス算出
@@ -45,6 +70,8 @@ export function workspaceLayout(root: string, repoDirName: string): WorkspaceLay
 const RESERVED_REPO_DIR_NAMES = new Set([
   'script',
   '.source-mirror',
+  ADDITIONAL_MIRRORS_DIR,
+  '.integration-plans',
   'session.json',
   'commit-map.jsonl',
   'execution-log.jsonl',

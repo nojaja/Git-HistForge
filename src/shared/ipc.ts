@@ -34,6 +34,8 @@ import type {
   VerificationIssue,
   WorktreeChange,
 } from './types';
+import type { IntegrationPreview } from './types/history';
+import type { HistoryIntegrationRequest, IntegrationSource } from './types/integration';
 
 /**
  * Renderer → Main の呼び出し契約（チャネル名 → 引数・戻り値）。
@@ -55,6 +57,12 @@ export interface IpcContract {
   'plan:dryRun': { args: [recipe: RewriteRecipe, requestId: number]; result: DryRunResult };
   'plan:cancelDryRun': { args: [requestId: number]; result: undefined };
   'plan:searchPaths': { args: [request: PathSearchRequest]; result: PathSearchResult };
+  'plan:addIntegrationSource': { args: [path: string]; result: IntegrationSource };
+  'plan:removeIntegrationSource': { args: [id: string]; result: undefined };
+  'plan:configureIntegration': { args: [request: HistoryIntegrationRequest]; result: undefined };
+  'plan:saveIntegration': { args: [request: HistoryIntegrationRequest]; result: IntegrationPreview };
+  'plan:publishIntegration': { args: []; result: string };
+  'plan:cancelIntegrationOutput': { args: []; result: undefined };
   'verification:validate': { args: [config: VerificationConfig]; result: VerificationIssue[] };
   'verification:save': { args: [config: VerificationConfig]; result: VerificationConfig };
   'replay:start': { args: []; result: undefined };
@@ -115,6 +123,12 @@ export const IPC_CHANNELS: readonly IpcChannel[] = Object.freeze([
   'plan:dryRun',
   'plan:cancelDryRun',
   'plan:searchPaths',
+  'plan:addIntegrationSource',
+  'plan:removeIntegrationSource',
+  'plan:configureIntegration',
+  'plan:saveIntegration',
+  'plan:publishIntegration',
+  'plan:cancelIntegrationOutput',
   'verification:validate',
   'verification:save',
   'replay:start',

@@ -52,6 +52,8 @@ export interface PlanInput {
   recipe: RewriteRecipe;
   /** 検証済みの Squash グループ。 */
   squashGroups: readonly SquashGroup[];
+  /** 取り込む範囲の先頭。範囲外の親を切り離して計画する。 */
+  boundaryRoot?: Sha;
   /** 新しく作った blob・tree・commit の受け口（リプレイ時のみ）。 */
   sink?: ObjectSink | undefined;
   /** 手動差分の 3-way 合成器（リプレイ時のみ。Dry-Run では手動差分が生じない）。 */
@@ -716,12 +718,13 @@ export class ReplayPlanner {
    */
   private async planSingle(state: CommitState, override?: StepOverride): Promise<StepResult> {
     const { parsed, sha } = state;
-    const mapping = this.mapParentsOf(parsed.parents);
-    const resolution = await this.resolveTree(state, parsed.parents, mapping, override);
+    const parents = this.input.boundaryRoot === sha ? [] : parsed.parents;
+    const mapping = this.mapParentsOf(parents);
+    const resolution = await this.resolveTree(state, parents, mapping, override);
     if (resolution.kind !== 'tree') return this.pauseResult(resolution, state, mapping);
     const touch = await this.directTouch(state);
     const metadata = this.rewriteMetadataOf(state, this.editFor(sha, override));
-    const context = this.parentContext(parsed.parents, mapping);
+    const context = this.parentContext(parents, mapping);
     const parentsSame = this.parentsUnchanged(parsed.parents, mapping);
     const direct = metadata.directlyChanged || override !== undefined;
     addHits(touch.hits, metadata.hits);
@@ -891,7 +894,10 @@ export function planReplay(input: PlanInput): Promise<ReplayPlan> {
  * @param config 検証設定
  * @returns 検証対象なら true
  */
-export function isVerificationTarget(commit: PlannedCommit, config: VerificationConfig): boolean {
+export function isVerificationTarget(
+  commit: Pick<PlannedCommit, 'outcome' | 'direct' | 'origSha'>,
+  config: VerificationConfig,
+): boolean {
   if (!config.tasks.some((task) => task.enabled)) return false;
   if (commit.outcome === 'dropped_empty' || commit.outcome === 'squashed_into_next') return false;
   switch (config.mode) {

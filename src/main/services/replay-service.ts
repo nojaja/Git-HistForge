@@ -4,6 +4,7 @@ import type {
   CurrentCommitContext,
   ManualCommitOverride,
   PauseInfo,
+  RefMapEntry,
   ReplayProgress,
   SessionFile,
   SessionState,
@@ -15,6 +16,7 @@ import type { GitCli } from '../infra/git-cli';
 import { OutputRepo, type WorktreeChange } from '../infra/output-repo';
 import type { ProcessTreeKiller } from '../infra/process-tree-killer';
 import { finalizeOutput } from './finalizer';
+import type { HistoryIntegrationService } from './history-integration-service';
 import { PlanError, PlanService } from './plan-service';
 import { resetReplayOutput } from './replay-reset';
 import { producesCommit, ReplayRuntime } from './replay-runtime';
@@ -64,6 +66,7 @@ export interface ReplayServiceDeps {
   platform: NodeJS.Platform;
   now: () => Date;
   newId: () => string;
+  integration?: HistoryIntegrationService;
 }
 
 /** 「変更を取り込んでやり直す」操作の指定。 */
@@ -434,6 +437,7 @@ export class ReplayService {
           recipe: this.session.recipe,
           defaultBranch: this.session.source.defaultBranch,
           cleanMode: this.session.verification.cleanMode,
+          integrationRefs: this.session.replay?.integrationRefs ?? [],
         });
         await store.transition('COMPLETED', { patch: (session) => ({ ...session, result }) });
       } catch (error) {
@@ -496,10 +500,19 @@ export class ReplayService {
    */
   private async checkedDryRun(): Promise<number> {
     try {
-      const result = await new PlanService({ git: this.deps.git, workspace: this.deps.workspace }).dryRun();
+      const { git, workspace, integration } = this.deps;
+      const result = await new PlanService({
+        git,
+        workspace,
+        ...(integration ? { predictIntegration: integration.addPrediction.bind(integration) } : {}),
+      }).dryRun();
       if (result.blocked) {
         const codes = result.warnings.filter((warning) => warning.severity === 'error').map((warning) => warning.code);
-        throw new ReplayError('PLAN_BLOCKED', 'Dry-Run にエラーがあるためリプレイを開始できません', codes);
+        throw new ReplayError(
+          'PLAN_BLOCKED',
+          result.integrationError ?? 'Dry-Run にエラーがあるためリプレイを開始できません',
+          codes,
+        );
       }
       return result.totals.commits;
     } catch (error) {
@@ -552,7 +565,7 @@ export class ReplayService {
         }
         const index = runtime.nextIndex(from);
         if (index === null) {
-          await this.readyToFinalize();
+          await this.readyToFinalize(runtime);
           return;
         }
         from = index + 1;
@@ -611,11 +624,29 @@ export class ReplayService {
    * 1. 処理名: 最終化待ちへの遷移
    * 2. 処理概要: 全コミット確定後に READY_TO_FINALIZE へ遷移する。
    * 3. 実装理由: 自動では最終化せず、結果の確認を待つため（docs/domain.md 4.1）。
+   * @param runtime 確定した A の履歴
    */
-  private async readyToFinalize(): Promise<void> {
+  private async readyToFinalize(runtime: ReplayRuntime): Promise<void> {
+    this.abortController = new AbortController();
+    let integrationRefs: RefMapEntry[];
+    try {
+      integrationRefs = (await this.deps.integration?.replay(runtime.records, this.abortController.signal)) ?? [];
+    } catch (error) {
+      if (!this.pauseRequested) throw error;
+      await this.pauseByUser();
+      return;
+    } finally {
+      this.abortController = null;
+    }
     const finishedAt = this.deps.now().toISOString();
     await this.deps.workspace.store.transition('READY_TO_FINALIZE', {
-      patch: (session) => withReplay(session, { finishedAt, current: null, pause: null }),
+      patch: (session) =>
+        withReplay(session, {
+          finishedAt,
+          current: null,
+          pause: null,
+          ...(integrationRefs.length ? { integrationRefs } : {}),
+        }),
     });
   }
 

@@ -1,4 +1,6 @@
-import type { ChangeBadge, CommitMapRecord, PlannedCommit, RowPlaceholder, Sha } from '@shared/types';
+import type { ChangeBadge, CommitMapRecord, PlannedCommit, RefMapEntry, RowPlaceholder, Sha } from '@shared/types';
+import type { IntegratedCommit, IntegrationHistory } from '@shared/types/integration';
+import { topologicalSort } from './dag';
 import { type GraphLayout, layoutGraph } from './graph-layout';
 
 /**
@@ -35,6 +37,7 @@ export interface CompareInput {
 
 /** 片側の1行。 */
 export interface CompareRow {
+  integrated?: IntegratedCommit;
   /** 表示するコミット（空欄行は null）。 */
   sha: Sha | null;
   /** 行揃えの基準となる元コミット。 */
@@ -44,6 +47,116 @@ export interface CompareRow {
   replacementRuleNumbers?: number[];
   refs: string[];
   counterpart: number | null;
+}
+
+/**
+ * 1. 処理名: 通常予測に統合履歴を反映
+ * 2. 処理概要: 統合後の出力参照を組み立て、指定した先端からたどれる履歴を並べる。
+ * 3. 実装理由: 統合前の到達不能な履歴を予測に残さないため。
+ * @param pair 通常の独立表示
+ * @param cells A の予測コミット
+ * @param integration 統合の予測コミットと出力参照
+ * @param refMap 通常の予測の出力参照
+ * @param allOutput すべての出力ブランチとタグを表示するか
+ * @param plannedOf 統合で追加する行の編集レシピの計画
+ * @returns 統合込みの左右
+ */
+export function withIntegration(
+  pair: ComparePair,
+  cells: ReadonlyMap<Sha, EditedCell>,
+  integration: IntegrationHistory,
+  refMap: readonly RefMapEntry[],
+  allOutput: boolean,
+  plannedOf: (commit: IntegratedCommit) => PlannedCommit | undefined = () => undefined,
+): ComparePair {
+  const targets = new Map(refMap.map(({ ref, to }) => [ref, to]));
+  for (const [name, sha] of Object.entries(integration.branches)) targets.set(`refs/heads/${name}`, sha);
+  const refs = new Map<string, string[]>();
+  for (const [ref, sha] of targets) {
+    if (sha) refs.set(sha, [...(refs.get(sha) ?? []), ref]);
+  }
+  const displayed = new Set(pair.right.rows.map(({ sha }) => sha));
+  const additions = [...integration.commits]
+    .reverse()
+    .concat(integration.retained ?? [])
+    .filter(({ to }) => !displayed.has(to));
+  const output = [
+    ...additions.map(
+      (commit): CompareRow => ({
+        sha: commit.to,
+        origSha: commit.from,
+        placeholder: null,
+        ...integratedBadges(plannedOf(commit)),
+        refs: refs.get(commit.to) ?? [],
+        counterpart: null,
+        integrated: commit,
+      }),
+    ),
+    ...pair.right.rows.map((row) => ({ ...row, refs: refs.get(row.sha ?? '') ?? [] })),
+  ];
+  if (integration.base && !displayed.has(integration.base) && !additions.some(({ to }) => to === integration.base)) {
+    const base = integration.base;
+    output.push({
+      sha: base,
+      origSha: base,
+      placeholder: null,
+      badges: [],
+      refs: [],
+      counterpart: null,
+      integrated: { from: base, to: base, parents: [], subject: 'B の接続位置' },
+    });
+  }
+  const graph = new Map(
+    output.map((row, index) => {
+      const cell = cells.get(row.origSha);
+      const parents =
+        row.integrated?.parents ??
+        (cell?.kind === 'commit'
+          ? cell.parents.map((parent) => {
+              const item = cells.get(parent);
+              return item?.kind === 'commit' ? item.sha : parent;
+            })
+          : []);
+      const sha = row.sha ?? row.origSha;
+      return [sha, { sha, parents, committerTime: -index, row }] as const;
+    }),
+  );
+  const tips = allOutput ? [...refs.keys()] : Object.values(integration.branches);
+  const ordered = topologicalSort(
+    graph,
+    [...new Set(tips)].filter((tip) => graph.has(tip)),
+  ).reverse();
+  const nodes = ordered.map((sha) => graph.get(sha)).filter((node) => node !== undefined);
+  const indices = new Map(nodes.map(({ sha }, index) => [sha, index]));
+  const layout = layoutGraph(nodes.map(({ sha, parents, row }) => ({ sha, parents, hasRefs: row.refs.length > 0 })));
+  return {
+    left: {
+      ...pair.left,
+      rows: pair.left.rows.map((row) => {
+        const original = row.counterpart === null ? null : pair.right.rows[row.counterpart]?.sha;
+        return { ...row, counterpart: original ? (indices.get(original) ?? null) : null };
+      }),
+    },
+    right: { rows: nodes.map(({ row }) => row), layout },
+  };
+}
+
+/**
+ * 1. 処理名: 統合で追加する行のバッジ
+ * 2. 処理概要: 親の付け替えに加え、編集レシピの計画にある置換・削除などの変更をバッジにする。
+ * 3. 実装理由: 統合で取り込む履歴にも適用した文字列置換・ファイル削除を、通常の予測と同じ表示で確認するため。
+ * @param planned 編集レシピの計画（なければ親の付け替えだけ）
+ * @returns バッジと置換ルール番号
+ */
+function integratedBadges(planned: PlannedCommit | undefined): Pick<CompareRow, 'badges' | 'replacementRuleNumbers'> {
+  if (!planned) return { badges: ['parents'] };
+  const badges = badgesOf(
+    { ...planned.changes, parents: true },
+    { squash: planned.outcome === 'squash_result', nonMerge: planned.becameNonMerge, manual: false },
+  );
+  const numbers = planned.replacementRuleNumbers;
+  if (!numbers?.length) return { badges };
+  return { badges: ['replacement', ...badges], replacementRuleNumbers: numbers };
 }
 
 /** 片側の表示データ。 */

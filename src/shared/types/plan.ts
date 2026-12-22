@@ -1,5 +1,6 @@
 import type { CommitMapRecord, CommitOutcome } from './commit-map';
 import type { Sha } from './common';
+import type { IntegrationHistory } from './integration';
 import type { RefMapEntry } from './session';
 
 /** 解決できなかった旧コミットハッシュ参照の理由（docs/domain.md 2.2.2）。 */
@@ -146,6 +147,10 @@ export type DryRunProgress =
 
 /** Dry-Run 結果（docs/specs/rewrite-rules-and-plan.md 第3節）。 */
 export interface DryRunResult {
+  integration?: IntegrationHistory;
+  /** 統合で取り込む追加編集元のコミットに編集レシピを適用した計画（追加編集元の元コミットで引く）。 */
+  integrationCommits?: PlannedCommit[];
+  integrationError?: string;
   recipeRevision: number;
   totals: DryRunTotals;
   commits: PlannedCommit[];
