@@ -424,6 +424,38 @@ describe('Plan 画面の補助機能', () => {
     expect(plan.verificationDirty).toBe(true);
   });
 
+  it('ブランチの横の Pull で編集元を更新したら履歴を開き直して解析し、変化がなければ表示を保つ', async () => {
+    let pulls = 0;
+    const api = installApi({
+      'plan:dryRun': () => dryRunResult([]),
+      'plan:pullSource': () => {
+        pulls++;
+        return pulls === 1
+          ? { changed: true, added: ['next'], updated: ['main'], removed: ['topic'], tagsChanged: 1, deselected: ['topic'] }
+          : { changed: false, added: [], updated: [], removed: [], tagsChanged: 0, deselected: [] };
+      },
+    });
+    const wrapper = await mountPlan();
+    const opened = (): number => api.calls.filter(({ channel }) => channel === OPEN_HISTORY).length;
+    const analyzed = (): number => api.calls.filter(({ channel }) => channel === 'plan:dryRun').length;
+    const before = opened();
+    await wrapper.get('[data-testid="pull-source"]').trigger('click');
+    await flushPromises();
+    expect(api.calls).toContainEqual({ channel: 'plan:pullSource', args: [{ kind: 'primary' }] });
+    expect(wrapper.get('[data-testid="pull-message"]').text()).toBe(
+      '編集元を更新しました（追加 1・更新 1・削除 1 ブランチ、タグ 1 件）。参照元から消えたブランチを選択から外しました: topic',
+    );
+    expect(opened()).toBeGreaterThan(before);
+    expect(analyzed()).toBe(1);
+    const reopened = opened();
+    await wrapper.get('[data-testid="pull-source"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[data-testid="pull-message"]').text()).toBe('編集元は最新です');
+    expect(opened()).toBe(reopened);
+    expect(analyzed()).toBe(1);
+    wrapper.unmount();
+  });
+
   it('タグの表示を切り替えると、タグのラベルを出し入れして表示設定に保存する', async () => {
     const api = installApi();
     usePreferencesStore().ui = normalizeUiPreferences({});

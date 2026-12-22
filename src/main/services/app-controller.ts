@@ -22,7 +22,12 @@ import type {
   WorktreeChange,
 } from '@shared/types';
 import type { IntegrationPreview } from '@shared/types/history';
-import type { HistoryIntegrationRequest, IntegrationSource } from '@shared/types/integration';
+import type {
+  HistoryIntegrationRequest,
+  IntegrationSource,
+  SourcePullResult,
+  SourcePullTarget,
+} from '@shared/types/integration';
 import { isBusyState, isVerificationEditable } from '../domain/session-state';
 import { validateVerificationConfig } from '../domain/verification-validation';
 import type { ExternalLauncher } from '../infra/external-launcher';
@@ -38,6 +43,7 @@ import { PlanService } from './plan-service';
 import { executeReplayCommand, type ReplayCommand } from './replay-commands';
 import { resetReplayOutput } from './replay-reset';
 import { ReplayService } from './replay-service';
+import { SourcePullService } from './source-pull-service';
 import type { OpenedWorkspace, WorkspaceService } from './workspace-service';
 
 /** アプリ操作のエラー種別。 */
@@ -109,6 +115,9 @@ interface DryRunJob {
   result: Promise<DryRunResult>;
   progress: () => DryRunProgress;
 }
+
+/** 編集元の更新（Pull）で止めたドライランの理由。 */
+const SOURCE_PULL_CANCELLED = '編集元を更新するため解析を停止しました';
 
 /** ログ通知をまとめる既定の間隔（ミリ秒）。 */
 const DEFAULT_LOG_FLUSH_MS = 50;
@@ -425,6 +434,50 @@ export class AppController {
   }
 
   /**
+   * 1. 処理名: 編集元の更新（Pull）
+   * 2. 処理概要: 編集元のミラーへ参照元の更新を取り込む。ミラーの参照を変える場合に限り、反映の直前に
+   *    実行中のドライランを止め、反映後に計画・履歴のサービスを作り直す。
+   * 3. 実装理由: 取り込み前の DAG や参照のキャッシュを更新後の計画・予測に使わず、変化がない場合や失敗した場合は
+   *    開いている履歴ビューと実行中の解析をそのまま使えるようにするため。
+   * @param target 更新する編集元
+   * @returns 更新結果
+   */
+  pullSource(target: SourcePullTarget): Promise<SourcePullResult> {
+    return this.queue.run(async () => {
+      const active = this.require();
+      if (active.opened.store.current.state !== 'PLANNING')
+        throw new AppError('NOT_EDITABLE', '計画中のみ編集元を更新できます');
+      if (this.integrationOutput !== null) throw new AppError('BUSY', '統合の出力中は編集元を更新できません');
+      let touched = false;
+      try {
+        return await new SourcePullService(this.deps.git, active.opened).pull(target, {
+          beforeApply: async () => {
+            touched = true;
+            await this.stopDryRuns(SOURCE_PULL_CANCELLED);
+          },
+        });
+      } finally {
+        if (touched && this.active === active) await this.rebuildServices(active);
+      }
+    });
+  }
+
+  /**
+   * 1. 処理名: 計画・履歴のサービスの作り直し
+   * 2. 処理概要: 履歴の読み出しとリプレイの実行環境を片付け、同じワークスペースでサービスを作り直す。
+   *    履歴ビューの ID は作り直す前の続きから発行する。
+   * 3. 実装理由: 更新前のミラーの DAG・参照のキャッシュを使わず、画面が持つ古いビュー ID を別のビューとして解決しないため。
+   * @param active 作り直すワークスペース
+   */
+  private async rebuildServices(active: ActiveWorkspace): Promise<void> {
+    const firstViewId = active.history.pendingViewId;
+    active.unsubscribe();
+    await active.replay.dispose();
+    await active.history.close();
+    this.activate(active.opened, firstViewId);
+  }
+
+  /**
    * 1. 処理名: 通常のリプレイで行う統合の設定
    * 2. 処理概要: 予測上の A と追加編集元をつなぐ設定を保存する。
    * 3. 実装理由: レシピと同じドライラン・リプレイの流れから使えるようにするため。
@@ -560,11 +613,12 @@ export class AppController {
   /**
    * 1. 処理名: ワークスペースのドライラン終了
    * 2. 処理概要: 実行中の解析を停止し、各解析の処理が終了するまで待つ。
-   * 3. 実装理由: ワークスペースを閉じる際に読み込みプロセスを残さないため。
+   * 3. 実装理由: ワークスペースを閉じる際や編集元を更新する際に読み込みプロセスを残さないため。
+   * @param reason 画面へ返す停止の理由
    */
-  private async stopDryRuns(): Promise<void> {
+  private async stopDryRuns(reason = 'ワークスペースを閉じています'): Promise<void> {
     const jobs = [...this.dryRunJobs];
-    for (const { abort } of jobs) abort.abort(new AppError('DRY_RUN_CANCELLED', 'ワークスペースを閉じています'));
+    for (const { abort } of jobs) abort.abort(new AppError('DRY_RUN_CANCELLED', reason));
     await Promise.allSettled(jobs.map(({ result }) => result));
     this.lastDryRun = null;
   }
@@ -896,9 +950,10 @@ export class AppController {
    * 2. 処理概要: 計画・リプレイのサービスを作り、セッション変更とログ追記の通知を購読する。
    * 3. 実装理由: 操作の入口にかかわらず状態の変化を画面へ届けるため。
    * @param opened 開いたワークスペース
+   * @param firstViewId 最初に発行する履歴ビュー ID（作り直す場合のみ）
    * @returns 表示用セッション情報
    */
-  private activate(opened: OpenedWorkspace): SessionView {
+  private activate(opened: OpenedWorkspace, firstViewId?: number): SessionView {
     const { git, killer, platform, now, newId } = this.deps;
     const unsubscribeSession = opened.store.subscribe(() => this.publishSession(toSessionView(opened)));
     const unsubscribeLog = opened.logger.subscribe((record) => this.queueLog(record));
@@ -915,7 +970,13 @@ export class AppController {
       plan,
       replay: new ReplayService({ git, workspace: opened, killer, platform, now, newId, integration }),
       integration,
-      history: new HistoryService({ git, workspace: opened, plan, predict: (recipe) => this.dryRun(recipe) }),
+      history: new HistoryService({
+        git,
+        workspace: opened,
+        plan,
+        predict: (recipe) => this.dryRun(recipe),
+        ...(firstViewId === undefined ? {} : { firstViewId }),
+      }),
       unsubscribe: () => {
         unsubscribeSession();
         unsubscribeLog();

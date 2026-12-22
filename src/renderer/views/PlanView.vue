@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import type { ReplaceCondition } from '@shared/replace-pattern';
 import type { CommitDetail, HistoryRow, HistorySide, IntegrationHistoryScope, PlannedCommit } from '@shared/types';
-import { type HistoryIntegrationRequest, type IntegrationSource, usesAddedBase } from '@shared/types/integration';
+import {
+  type HistoryIntegrationRequest,
+  type IntegrationSource,
+  type SourcePullResult,
+  usesAddedBase,
+} from '@shared/types/integration';
 import { storeToRefs } from 'pinia';
 import { computed, reactive, ref, watch } from 'vue';
 import { call, errorMessage } from '../api';
@@ -70,9 +75,14 @@ const addingSource = ref(false);
 const additionalSourceId = ref<string | null>(null);
 const justAdded = ref<IntegrationSource[]>([]);
 const hiddenSources = ref<string[]>([]);
-const additionalSources = computed(() => Array.from(new Map(
-  [...(session.view?.session.additionalSources ?? []), ...justAdded.value].map((source) => [source.id, source]),
-).values()).filter(({ id }) => !hiddenSources.value.includes(id)));
+const additionalSources = computed(() => {
+  const saved = session.view?.session.additionalSources ?? [];
+  const pending = justAdded.value.filter(({ id }) => !saved.some((source) => source.id === id));
+  return [...saved, ...pending].filter(({ id }) => !hiddenSources.value.includes(id));
+});
+const pulling = ref(false);
+const pullMessage = ref('');
+const sourceRevision = ref(0);
 const activeSource = computed(() => additionalSources.value.find(({ id }) => id === additionalSourceId.value));
 const integrationForm = ref(integrationDraft());
 const integrationSourceName = computed(() =>
@@ -248,6 +258,7 @@ function addTestedRule(condition: ReplaceCondition): void {
  */
 function showSide(side: HistorySide): void {
   if (addingSource.value || activeSource.value) selectCommit(null);
+  if (activeSource.value) pullMessage.value = '';
   addingSource.value = false;
   additionalSourceId.value = null;
   singleSide.value = side;
@@ -275,6 +286,7 @@ function openSourcePicker(): void {
 function showAdditionalSource(id: string): void {
   if (id === additionalSourceId.value) return;
   selectCommit(null);
+  pullMessage.value = '';
   addingSource.value = false;
   additionalSourceId.value = id;
   mainTab.value = 'metadata';
@@ -310,6 +322,49 @@ async function removeAdditionalSource(): Promise<void> {
     integrationChanged();
   } catch (error) {
     removalError.value = errorMessage(error);
+  }
+}
+
+/**
+ * 1. 処理名: 更新結果の表示文
+ * 2. 処理概要: 変わったブランチ・タグの件数と、選択から外したブランチを文にする。
+ * 3. 実装理由: Pull で計画に取り入れた差分を利用者が確認できるようにするため。
+ * @param result 更新結果
+ * @returns 表示文
+ */
+function describePull(result: SourcePullResult): string {
+  if (!result.changed) return '編集元は最新です';
+  const summary = `編集元を更新しました（追加 ${result.added.length}・更新 ${result.updated.length}・削除 ${result.removed.length} ブランチ、タグ ${result.tagsChanged} 件）`;
+  return result.deselected.length === 0
+    ? summary
+    : `${summary}。参照元から消えたブランチを選択から外しました: ${result.deselected.join(', ')}`;
+}
+
+/**
+ * 1. 処理名: 編集元の更新（Pull）
+ * 2. 処理概要: 表示中の編集元へ参照元の更新を取り込み、履歴と予測を読み直す。
+ * 3. 実装理由: 取り込み後に参照元が進んだ場合に、ワークスペースを作り直さず差分を計画へ取り入れるため。
+ * @returns 更新の完了
+ */
+async function pullSource(): Promise<void> {
+  if (pulling.value) return;
+  const source = activeSource.value;
+  pulling.value = true;
+  pullMessage.value = '';
+  removalError.value = '';
+  try {
+    const result = await call('plan:pullSource', source ? { kind: 'additional', id: source.id } : { kind: 'primary' });
+    pullMessage.value = describePull(result);
+    if (result.changed) {
+      selectCommit(null);
+      sourceRevision.value++;
+      integrationChanged();
+      void plan.runDryRun();
+    }
+  } catch (error) {
+    removalError.value = errorMessage(error);
+  } finally {
+    pulling.value = false;
   }
 }
 
@@ -658,6 +713,17 @@ function reloadLatest(): void {
           >
             追加編集元を削除
           </button>
+          <button
+            v-if="activeSource"
+            type="button"
+            class="btn-secondary"
+            data-testid="pull-source"
+            :disabled="pulling"
+            title="登録したリポジトリから最新のブランチ・タグを取り込みます"
+            @click="pullSource"
+          >
+            {{ pulling ? '取り込み中…' : 'Pull' }}
+          </button>
           <div
             v-if="!completed && !activeSource"
             class="branch-dropdown"
@@ -709,6 +775,17 @@ function reloadLatest(): void {
               </div>
             </div>
           </div>
+          <button
+            v-if="!completed && !activeSource"
+            type="button"
+            class="btn-secondary"
+            data-testid="pull-source"
+            :disabled="pulling"
+            title="編集元の参照URIから最新のブランチ・タグを取り込みます"
+            @click="pullSource"
+          >
+            {{ pulling ? '取り込み中…' : 'Pull' }}
+          </button>
           <label class="toggle"><input
             type="checkbox"
             :checked="showTags"
@@ -727,9 +804,16 @@ function reloadLatest(): void {
         >
           {{ removalError }}
         </p>
+        <p
+          v-if="pullMessage"
+          role="status"
+          data-testid="pull-message"
+        >
+          {{ pullMessage }}
+        </p>
         <HistoryCompare
           v-if="activeSource"
-          :key="activeSource.id"
+          :key="`${activeSource.id}-${sourceRevision}`"
           v-model:left-scroll="addedScroll"
           v-model:left-horizontal="addedHorizontal"
           source="plan"

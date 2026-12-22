@@ -173,6 +173,7 @@ type SessionState = 'INITIALIZING' | 'PLANNING' | 'REPLAYING' | 'VERIFYING'
   - `WorkspaceService`: ワークスペース初期化、`.source-mirror` 作成、`session.json` 読み書き。
   - `PlanService`: DAG解析、ルール適用影響範囲のドライラン集計、Squash制約検証、予測グラフ（`docs/domain.md` 6.3）の構築。
   - `HistoryIntegrationService`: 追加編集元の登録・削除と、統合計画の保存を行う。ドライランでは予測された A と、編集ルールを適用した B の履歴を作業領域でつなぐ。リプレイでは確定した A を使い、検証後に統合ブランチを最終化用の隠し参照へ取り込む。
+  - `SourcePullService`: 計画中に編集元（主編集元・追加編集元）のミラーへ参照元の更新を取り込み、セッションの参照スナップショットを置き換える。取り込み後は `AppController` が計画・履歴表示のサービスを作り直す。
   - `HistoryService`: 履歴グラフ・履歴比較の行、参照ラベル、レイアウト、対応関係、差分バッジと、コミット詳細、変更ファイル、読み取り専用差分を提供する。`history:open` のビュー（同時に最大8つ）を GUI と MCP で共用し、行は1回に最大500件取得できる。`plan` は編集元とドライラン、`replay` と `output` は編集元と `commit-map.jsonl` に基づく確定結果を表示する。通常の比較では元コミットを行の対応に使い、統合後の予測では出力参照から実際の予測 SHA をたどる。MCP 向けには、リポジトリと SHA で指定する `commitBySha` と `diffBySha`（本文差分は50ファイルまで）も提供し、存在しないコミットには `NOT_FOUND` を返す。
   - `ReplayService`: トポロジカル順の逐次リプレイ、一時停止・再開・リトライ・スキップ制御。
   - `VerificationService`: リポジトリ内/外タスクの実行、環境変数注入、タイムアウト・プロセスツリー強制終了。

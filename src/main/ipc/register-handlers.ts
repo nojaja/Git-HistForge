@@ -110,6 +110,7 @@ export function createIpcHandlers(services: IpcServices): IpcHandlers {
     'plan:searchPaths': (request) => controller.searchPaths(request),
     'plan:addIntegrationSource': (path) => controller.addIntegrationSource(path),
     'plan:removeIntegrationSource': (id) => controller.removeIntegrationSource(id),
+    'plan:pullSource': (target) => controller.pullSource(target),
     'plan:configureIntegration': (request) => controller.configureIntegration(request),
     'plan:saveIntegration': (request) => controller.saveIntegration(request),
     'plan:publishIntegration': () => controller.publishIntegration(),

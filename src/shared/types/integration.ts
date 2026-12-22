@@ -86,3 +86,18 @@ export function sameIntegrationRequest(first: HistoryIntegrationRequest, second:
     first.targetBranch === second.targetBranch
   );
 }
+
+/** 「Pull」で更新する編集元。primary は主編集元、それ以外は追加編集元の ID。 */
+export type SourcePullTarget = { kind: 'primary' } | { kind: 'additional'; id: string };
+
+/** 編集元の更新結果。 */
+export interface SourcePullResult {
+  /** ブランチかタグが変わった場合は true。 */
+  changed: boolean;
+  added: string[];
+  updated: string[];
+  removed: string[];
+  tagsChanged: number;
+  /** 参照元から消えたため選択を外したブランチ（主編集元のみ）。 */
+  deselected: string[];
+}

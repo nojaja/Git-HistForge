@@ -35,7 +35,12 @@ import type {
   WorktreeChange,
 } from './types';
 import type { IntegrationPreview } from './types/history';
-import type { HistoryIntegrationRequest, IntegrationSource } from './types/integration';
+import type {
+  HistoryIntegrationRequest,
+  IntegrationSource,
+  SourcePullResult,
+  SourcePullTarget,
+} from './types/integration';
 
 /**
  * Renderer → Main の呼び出し契約（チャネル名 → 引数・戻り値）。
@@ -59,6 +64,7 @@ export interface IpcContract {
   'plan:searchPaths': { args: [request: PathSearchRequest]; result: PathSearchResult };
   'plan:addIntegrationSource': { args: [path: string]; result: IntegrationSource };
   'plan:removeIntegrationSource': { args: [id: string]; result: undefined };
+  'plan:pullSource': { args: [target: SourcePullTarget]; result: SourcePullResult };
   'plan:configureIntegration': { args: [request: HistoryIntegrationRequest]; result: undefined };
   'plan:saveIntegration': { args: [request: HistoryIntegrationRequest]; result: IntegrationPreview };
   'plan:publishIntegration': { args: []; result: string };
@@ -125,6 +131,7 @@ export const IPC_CHANNELS: readonly IpcChannel[] = Object.freeze([
   'plan:searchPaths',
   'plan:addIntegrationSource',
   'plan:removeIntegrationSource',
+  'plan:pullSource',
   'plan:configureIntegration',
   'plan:saveIntegration',
   'plan:publishIntegration',

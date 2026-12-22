@@ -111,6 +111,8 @@ export interface HistoryServiceDeps {
   plan: PlanService;
   /** Dry-Run（同じレシピの結果は再利用してよい）。 */
   predict: (recipe: RewriteRecipe) => Promise<DryRunResult>;
+  /** 最初に発行するビュー ID（既定: 1）。作り直す前のサービスが発行した ID と重ねないために指定する。 */
+  firstViewId?: number;
 }
 
 /** 開いた履歴ビュー。 */
@@ -203,7 +205,7 @@ function personText(person: PersonInfo): string {
  */
 export class HistoryService {
   private readonly views = new Map<number, HistoryView>();
-  private nextViewId = 1;
+  private nextViewId: number;
   private readonly readers = new Map<string, CatFileBatch>();
   private readonly summaries = new Map<string, Promise<CommitSummary>>();
 
@@ -213,7 +215,19 @@ export class HistoryService {
    * 3. 実装理由: ワークスペースごとにオブジェクトの読み出しを再利用するため。
    * @param deps 依存
    */
-  constructor(private readonly deps: HistoryServiceDeps) {}
+  constructor(private readonly deps: HistoryServiceDeps) {
+    this.nextViewId = deps.firstViewId ?? 1;
+  }
+
+  /**
+   * 1. 処理名: 次に発行するビュー ID
+   * 2. 処理概要: まだ発行していない最小のビュー ID を返す。
+   * 3. 実装理由: サービスを作り直した後も、画面が持つ古い ID を別のビューとして解決しないため。
+   * @returns 次のビュー ID
+   */
+  get pendingViewId(): number {
+    return this.nextViewId;
+  }
 
   /**
    * 1. 処理名: 履歴ビューを開く
