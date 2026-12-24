@@ -45,7 +45,7 @@ describe('splitCommandLine / buildEditorCommand', () => {
 });
 
 describe('設定の正規化', () => {
-  it.each<[unknown, { editorCommand: string | null; terminalCommand: string | null }]>([
+  it.each<[unknown, { editorCommand: string | null; terminalCommand: string | null; gitExecutable?: string }]>([
     [undefined, { editorCommand: null, terminalCommand: null }],
     [
       { editorCommand: '  ', terminalCommand: 42 },
@@ -55,6 +55,11 @@ describe('設定の正規化', () => {
       { editorCommand: ' code ', terminalCommand: ' wt -d {path} ' },
       { editorCommand: 'code', terminalCommand: 'wt -d {path}' },
     ],
+    [
+      { gitExecutable: ' C:\\Git\\bin\\git.exe ' },
+      { editorCommand: null, terminalCommand: null, gitExecutable: 'C:\\Git\\bin\\git.exe' },
+    ],
+    [{ gitExecutable: '   ' }, { editorCommand: null, terminalCommand: null }],
   ])('外部ツール設定: 空白のみ・不正値は null（%j）', (value, expected) => {
     expect(normalizeExternalToolSettings(value)).toEqual(expected);
   });
@@ -79,6 +84,14 @@ describe('設定の正規化', () => {
     expect(normalized.compareMode).toBe('independent');
     expect(normalized.showTags).toBe(false);
     expect(normalized.lastParentDir).toBe('C:\\workspaces');
+    expect(normalizeUiPreferences({ lastParentDir: ' D:\\ws ' }).lastParentDir).toBe(' D:\\ws ');
+    expect(normalizeUiPreferences({ lastParentDir: '   ' }).lastParentDir).toBeNull();
+    expect(normalizeUiPreferences({ visibleColumns: null }).visibleColumns).toEqual({
+      date: true,
+      author: true,
+      commit: true,
+    });
+    expect(normalizeUiPreferences(null).compareMode).toBe('aligned');
   });
 
   it.each<[string, unknown, { enabled: boolean; port: number; token: string | null }]>([
@@ -109,6 +122,22 @@ describe('設定の正規化', () => {
         port: DEFAULT_MCP_PORT,
         token: null,
       },
+    ],
+    ['上限のポートは保つ', { enabled: true, port: 65535, token: null }, { enabled: true, port: 65535, token: null }],
+    [
+      '上限を超えるポートは既定へ',
+      { enabled: true, port: 65536, token: null },
+      { enabled: true, port: DEFAULT_MCP_PORT, token: null },
+    ],
+    [
+      '前に余分な文字があるトークンは捨てる',
+      { enabled: true, port: 50000, token: `!${'x'.repeat(43)}` },
+      { enabled: true, port: 50000, token: null },
+    ],
+    [
+      '後ろに余分な文字があるトークンは捨てる',
+      { enabled: true, port: 50000, token: `${'x'.repeat(43)}!` },
+      { enabled: true, port: 50000, token: null },
     ],
   ])('MCP 設定: %s', (_name, value, expected) => {
     expect(normalizeMcpSettings(value)).toEqual(expected);
@@ -141,23 +170,92 @@ function config(overrides: Partial<VerificationConfig> = {}): VerificationConfig
 }
 
 describe('validateVerificationConfig', () => {
-  it('正しい設定は問題なし', () => {
-    expect(validateVerificationConfig(config({ manualSelection: ['a'.repeat(40)] }), 'win32')).toEqual([]);
+  it.each<[string, Partial<VerificationTask>, NodeJS.Platform]>([
+    ['既定のタスク', {}, 'win32'],
+    ['タイムアウト 0（無制限）', { timeoutSec: 0 }, 'win32'],
+    ['Windows の cmd', { shell: 'cmd' }, 'win32'],
+    ['Windows の bash', { shell: 'bash' }, 'win32'],
+    ['Linux の sh', { shell: 'sh' }, 'linux'],
+    ['Linux の bash', { shell: 'bash' }, 'linux'],
+  ])('%s の正しい設定は問題なし', (_label, overrides, platform) => {
+    const valid = config({ tasks: [task(overrides)], manualSelection: ['0123456789abcdef'.repeat(2) + '01234567'] });
+    expect(validateVerificationConfig(valid, platform)).toEqual([]);
   });
 
-  it.each<[string, Partial<VerificationTask>, NodeJS.Platform, string]>([
-    ['空の名前', { name: ' ' }, 'win32', 'EMPTY_TASK_NAME'],
-    ['空のコマンド', { command: '' }, 'win32', 'EMPTY_COMMAND'],
-    ['負のタイムアウト', { timeoutSec: -1 }, 'win32', 'INVALID_TIMEOUT'],
-    ['小数のタイムアウト', { timeoutSec: 1.5 }, 'win32', 'INVALID_TIMEOUT'],
-    ['親へ出る作業ディレクトリ', { workingSubDir: 'a/../..' }, 'win32', 'INVALID_WORKING_DIR'],
-    ['不正な環境変数名', { env: { 'A-B': '1' } }, 'win32', 'INVALID_ENV_NAME'],
-    ['予約された環境変数名', { env: { histforge_x: '1' } }, 'win32', 'RESERVED_ENV_NAME'],
-    ['Linux の cmd', { shell: 'cmd' }, 'linux', 'UNSUPPORTED_SHELL'],
-    ['Windows の sh', { shell: 'sh' }, 'win32', 'UNSUPPORTED_SHELL'],
-  ])('%s を拒否する', (_label, overrides, platform, code) => {
+  it('手動選択は 40 桁ちょうどの小文字16進だけを受け付ける', () => {
+    const tooLong = 'a'.repeat(41);
+    const prefixed = `x${'a'.repeat(40)}`;
+    const issues = validateVerificationConfig(config({ manualSelection: [tooLong, prefixed] }), 'win32');
+    expect(issues).toEqual([
+      {
+        code: 'INVALID_MANUAL_SELECTION',
+        message: `検証対象の指定に不正なコミット ID があります: ${tooLong}, ${prefixed}`,
+      },
+    ]);
+  });
+
+  it.each<[string, Partial<VerificationTask>, NodeJS.Platform, string, string]>([
+    ['空の名前', { name: ' ' }, 'win32', 'EMPTY_TASK_NAME', 'タスク名を入力してください'],
+    ['空白だけのコマンド', { command: '  ' }, 'win32', 'EMPTY_COMMAND', 'コマンドを入力してください'],
+    [
+      '負のタイムアウト',
+      { timeoutSec: -1 },
+      'win32',
+      'INVALID_TIMEOUT',
+      'タイムアウトは 0 以上の整数（秒）で指定してください',
+    ],
+    [
+      '小数のタイムアウト',
+      { timeoutSec: 1.5 },
+      'win32',
+      'INVALID_TIMEOUT',
+      'タイムアウトは 0 以上の整数（秒）で指定してください',
+    ],
+    [
+      '親へ出る作業ディレクトリ',
+      { workingSubDir: 'a/../..' },
+      'win32',
+      'INVALID_WORKING_DIR',
+      '作業ディレクトリは出力リポジトリ内の相対パスで指定してください: a/../..',
+    ],
+    ['不正な環境変数名', { env: { 'A-B': '1' } }, 'win32', 'INVALID_ENV_NAME', '環境変数名が不正です: A-B'],
+    [
+      '予約された環境変数名',
+      { env: { histforge_x: '1' } },
+      'win32',
+      'RESERVED_ENV_NAME',
+      'HISTFORGE_ で始まる環境変数はアプリが設定します: histforge_x',
+    ],
+    ['Linux の cmd', { shell: 'cmd' }, 'linux', 'UNSUPPORTED_SHELL', 'この OS では使えないシェルです: cmd'],
+    ['Windows の sh', { shell: 'sh' }, 'win32', 'UNSUPPORTED_SHELL', 'この OS では使えないシェルです: sh'],
+  ])('%s を理由を示すメッセージで拒否する', (_label, overrides, platform, code, message) => {
     expect(validateVerificationConfig(config({ tasks: [task(overrides)] }), platform)).toEqual([
-      expect.objectContaining({ code, taskId: 't1' }),
+      { code, taskId: 't1', message },
+    ]);
+  });
+
+  it('アプリの接頭辞でない環境変数と、正しいクリーンアップは問題なし', () => {
+    const valid = config({
+      tasks: [task({ env: { PATH_EXTRA: '1', MY_HISTFORGE: '2' } })],
+      postSuccessCleanup: { command: 'git clean -fdx', shell: 'powershell' },
+    });
+    expect(validateVerificationConfig(valid, 'win32')).toEqual([]);
+  });
+
+  it('重複 ID・クリーンアップ・手動選択の問題のメッセージ', () => {
+    const issues = validateVerificationConfig(
+      config({
+        tasks: [task(), task()],
+        postSuccessCleanup: { command: ' ', shell: 'cmd' },
+        manualSelection: ['abc', 'a'.repeat(40), 'XYZ'],
+      }),
+      'linux',
+    );
+    expect(issues.map((issue) => issue.message)).toEqual([
+      'タスク ID が重複しています: t1',
+      '成功後クリーンアップのコマンドを入力してください',
+      'この OS では使えないシェルです: cmd',
+      '検証対象の指定に不正なコミット ID があります: abc, XYZ',
     ]);
   });
 
@@ -183,6 +281,7 @@ describe('validateVerificationConfig', () => {
     ['.', true],
     ['packages/app', true],
     ['', false],
+    ['  ', false],
     ['/abs', false],
     ['C:\\abs', false],
     ['..\\x', false],

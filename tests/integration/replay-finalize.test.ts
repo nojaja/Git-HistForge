@@ -35,6 +35,7 @@ describe('リプレイと最終化（docs/specs/replay-and-intervention.md 第5�
       await repo.run(['tag', 'light', c[3] as string]);
       await repo.run(['tag', '-a', '-m', `release of ${c[3]?.slice(0, 10)}`, 'v1', c[4] as string]);
       await repo.run(['tag', '-a', '-m', 'outer', 'v1-outer', 'v1']);
+      await repo.run(['tag', 'tree-tag', `${c[0]}^{tree}`]);
     });
   }
 
@@ -54,6 +55,13 @@ describe('リプレイと最終化（docs/specs/replay-and-intervention.md 第5�
     expect(session.state).toBe('COMPLETED');
     expect(session.result).toMatchObject({ purgeVerified: true, remoteVerifiedEmpty: true, tagsRetargeted: 3 });
     expect(session.result?.refMap).toEqual(predicted.refMap);
+    expect(session.result?.refMap.map(({ ref }) => ref).sort()).toEqual([
+      'refs/heads/feature',
+      'refs/heads/main',
+      'refs/tags/light',
+      'refs/tags/v1',
+      'refs/tags/v1-outer',
+    ]);
 
     const sourceLog = (await fixture.source.run(['log', '--all', '--topo-order', LOG_FORMAT])).split('\n');
     const outputLog = (await fixture.out(['log', '--all', '--topo-order', LOG_FORMAT])).split('\n');

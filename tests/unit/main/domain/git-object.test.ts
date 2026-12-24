@@ -11,6 +11,9 @@ import {
 const SHA_1 = '1'.repeat(40);
 const SHA_2 = '2'.repeat(40);
 
+/** 人物行のメールアドレス（試験用）。 */
+const MAIL = 'mail@example.com';
+
 describe('git オブジェクトの ID 計算と tree', () => {
   it('git と同じ方式でオブジェクト ID を計算する', () => {
     // `printf 'hello\n' | git hash-object --stdin`
@@ -50,8 +53,25 @@ describe('git オブジェクトの ID 計算と tree', () => {
     expect([...objects.keys()].sort()).toEqual([root, sub].sort());
   });
 
-  it('解析できない tree はエラー', () => {
-    expect(() => parseTree(Buffer.from('100644 broken'))).toThrow(/tree/);
+  it.each([
+    ['NUL が無い', Buffer.from('100644 broken')],
+    ['空白が無い', Buffer.concat([Buffer.from('100644broken\0'), Buffer.alloc(20, 1)])],
+    ['ID が 20 バイトに満たない', Buffer.concat([Buffer.from('100644 a\0'), Buffer.alloc(19, 1)])],
+  ])('解析できない tree はエラー: %s', (_label, content) => {
+    expect(() => parseTree(content)).toThrow('tree オブジェクトを解析できません');
+  });
+
+  it('ID がちょうど 20 バイトで終わる tree は解析できる', () => {
+    const content = Buffer.concat([Buffer.from('100644 a\0'), Buffer.alloc(20, 0xab)]);
+    expect(parseTree(content)).toEqual([{ mode: '100644', name: 'a', sha: 'ab'.repeat(20) }]);
+  });
+
+  it('ファイル同士は名前の末尾に "/" を付けずに並べる', () => {
+    const content = serializeTree([
+      { mode: '100644', name: 'a.txt', sha: SHA_1 },
+      { mode: '100644', name: 'a', sha: SHA_2 },
+    ]);
+    expect(parseTree(content).map((entry) => entry.name)).toEqual(['a', 'a.txt']);
   });
 });
 
@@ -95,14 +115,35 @@ describe('コミットオブジェクトの解析', () => {
     );
   });
 
+  it('SHA-256 の署名ヘッダ（gpgsig-sha256）も署名として扱う', () => {
+    const commit = parseCommit(Buffer.from(`tree ${SHA_1}\ngpgsig-sha256 -----BEGIN PGP SIGNATURE-----\n sig\n\nmsg`));
+    expect(commit.signed).toBe(true);
+  });
+
   it('tree のないオブジェクトはエラー', () => {
     expect(() => parseCommit(Buffer.from('author a <b> 1 +0000\n\nmsg'))).toThrow(/tree/);
   });
 
+  it('メッセージのないコミット・値のないヘッダー・人物の欠落は既定値で読む', () => {
+    const commit = parseCommit(Buffer.from('\ntree t1\nencoding'));
+    expect(commit).toMatchObject({
+      tree: 't1',
+      parents: [],
+      author: { name: '', email: '', date: '' },
+      committer: { name: '', email: '', date: '' },
+      encoding: '',
+      signed: false,
+    });
+    expect(commit.message.length).toBe(0);
+    expect(commit.headers.map(String)).toEqual(['tree t1', 'encoding']);
+  });
+
   it.each([
-    ['Name <mail@example.com> 1 +0000', { name: 'Name', email: 'mail@example.com', date: '1 +0000' }],
+    ['Name <mail@example.com> 1 +0000', { name: 'Name', email: MAIL, date: '1 +0000' }],
     ['<only@example.com> 1 +0000', { name: '', email: 'only@example.com', date: '1 +0000' }],
     ['broken-line', { name: 'broken-line', email: '', date: '' }],
+    ['Name <mail@example.com>', { name: 'Name', email: MAIL, date: '' }],
+    ['First\nSecond <mail@example.com> 1 +0000', { name: 'First\nSecond', email: MAIL, date: '1 +0000' }],
   ])('人物行 "%s" を解析し、組み立て直せる', (line, expected) => {
     const person = parsePersonLine(line);
     expect(person).toEqual(expected);

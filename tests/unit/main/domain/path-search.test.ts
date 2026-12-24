@@ -24,7 +24,9 @@ describe('履歴内パスの検索', () => {
 
   it('不正な glob は INVALID_QUERY のエラーにする', () => {
     expect(() => createPathQueryMatcher('/root/*')).toThrow(PathQueryError);
-    expect(() => createPathQueryMatcher('/root/*')).toThrow(expect.objectContaining({ code: 'INVALID_QUERY' }));
+    expect(() => createPathQueryMatcher('/root/*')).toThrow(
+      expect.objectContaining({ code: 'INVALID_QUERY', name: 'PathQueryError' }),
+    );
   });
 
   it('完全一致の検索ではパスの glob 記号と大小文字をそのまま扱う', () => {
@@ -35,13 +37,14 @@ describe('履歴内パスの検索', () => {
 
   it.each<[number, string[], boolean]>([
     [10, [APP, UTIL], false],
+    [2, [APP, UTIL], false],
     [1, [APP], true],
   ])('上限 %s 件で切り詰め、総数を返す', (limit, paths, truncated) => {
     expect(searchPaths(PATHS, { query: 'src/', limit })).toEqual({ paths, total: 2, truncated });
   });
 
   it('git log --name-only -z の出力を重複なしで整列したパスにする', () => {
-    const output = 'b.txt\0a.txt\0\nb.txt\0\ndir/c d.txt\0';
-    expect(parseNameOnlyOutput(output)).toEqual(['a.txt', 'b.txt', 'dir/c d.txt']);
+    const output = 'b.txt\0a.txt\0\nb.txt\0\ndir/c d.txt\0\n\ne.txt\0f\ng.txt\0';
+    expect(parseNameOnlyOutput(output)).toEqual(['a.txt', 'b.txt', 'dir/c d.txt', 'e.txt', 'f\ng.txt']);
   });
 });

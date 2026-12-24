@@ -108,4 +108,44 @@ describe('編集レシピの検証（docs/specs/rewrite-rules-and-plan.md 第4�
       { commit: 'C', code: 'REFS_WILL_MOVE', refs: ['refs/heads/main'], movesTo: 'D' },
     ]);
   });
+
+  it.each<[string, string, boolean]>([
+    ['UNIX秒とプラスの時差', '1700000000 +0900', true],
+    ['1桁の秒とマイナスの時差', '0 -0130', true],
+    ['先頭に文字', 'x1700000000 +0900', false],
+    ['末尾に文字', '1700000000 +09000', false],
+    ['秒が数字でない', 'abc +0900', false],
+    ['符号がない', '1700000000 0900', false],
+    ['符号が別の記号', '1700000000 *0900', false],
+    ['時差が3桁', '1700000000 +090', false],
+    ['時差に数字以外', '1700000000 +09a0', false],
+    ['空白がない', '1700000000+0900', false],
+  ])('日時 %s（%s）の妥当性は %s', (_title, date, valid) => {
+    const result = validateRecipe(recipe({ commitEdits: { B: { committerDate: date } } }), context);
+    expect(result.errors).toEqual(
+      valid ? [] : [{ code: 'INVALID_DATE', message: '日時は「UNIX秒 +hhmm」の形式で指定してください', target: 'B' }],
+    );
+  });
+
+  it('各エラーは利用者向けのメッセージを持つ', () => {
+    const result = validateRecipe(
+      recipe({
+        selectedBranches: ['main', 'gone'],
+        deleteRules: [
+          { id: 'd', enabled: true, kind: 'path', pattern: 'a' },
+          { id: 'd', enabled: true, kind: 'path', pattern: 'b' },
+        ],
+        commitEdits: { X: { message: 'x' } },
+      }),
+      context,
+    );
+    expect(result.errors).toEqual([
+      { code: 'UNKNOWN_BRANCH', message: 'ブランチが存在しません', target: 'gone' },
+      { code: 'DUPLICATE_RULE_ID', message: 'ルール ID が重複しています', target: 'd' },
+      { code: 'UNKNOWN_EDIT_COMMIT', message: '対象ブランチに含まれないコミットの編集です', target: 'X' },
+    ]);
+    expect(validateRecipe(recipe({ selectedBranches: [] }), context).errors).toEqual([
+      { code: 'NO_BRANCH_SELECTED', message: '対象ブランチを1つ以上選択してください' },
+    ]);
+  });
 });

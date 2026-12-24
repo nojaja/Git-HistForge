@@ -54,8 +54,22 @@ describe('summarizeArgs', () => {
       'a=1, b=[2], c={…}',
     ],
     ['長い文字列は 40 文字で切る', { s: 'x'.repeat(50) }, `s=${'x'.repeat(40)}…`],
+    ['ちょうど 40 文字の文字列は切らない', { s: 'y'.repeat(40) }, `s=${'y'.repeat(40)}`],
+    ['null の値は null と書く', { a: null, b: false }, 'a=null, b=false'],
   ])('%s', (_name, args, expected) => {
     expect(summarizeArgs(args)).toBe(expected);
+  });
+
+  it('全体がちょうど 200 文字なら切らない', () => {
+    const summary = summarizeArgs({
+      k: 'v'.repeat(38),
+      l: 'w'.repeat(38),
+      m: 'x'.repeat(38),
+      n: 'y'.repeat(38),
+      o: 'z'.repeat(30),
+    });
+    expect(summary).toHaveLength(200);
+    expect(summary.endsWith('…')).toBe(false);
   });
 
   it('全体は 200 文字で切る', () => {
@@ -80,10 +94,33 @@ describe('toErrorBody', () => {
       new PlanError('INVALID_RECIPE', 'bad', []),
       { code: 'INVALID_ARGUMENT', details: { cause: 'INVALID_RECIPE', info: [] } },
     ],
+    [
+      'PlanError の INVALID_RECIPE 以外は素通し',
+      new PlanError('REVISION_CONFLICT', 'old'),
+      { code: 'REVISION_CONFLICT' },
+    ],
     ['未知のコードは INTERNAL_ERROR', Object.assign(new Error('x'), { code: 'EACCES' }), { code: 'INTERNAL_ERROR' }],
     ['Error 以外も扱う', 'boom', { code: 'INTERNAL_ERROR', message: 'boom' }],
   ])('%s', (_name, error, expected) => {
     expect(toErrorBody(error)).toMatchObject(expected);
+  });
+});
+
+describe('toErrorBody の詳細', () => {
+  it('詳細も読み替えもなければ details を付けない', () => {
+    expect(Object.keys(toErrorBody(new McpToolError('BUSY', 'busy')))).toEqual(['code', 'message']);
+  });
+
+  it('読み替えたコードに詳細がなければ cause だけを付ける', () => {
+    expect(toErrorBody(Object.assign(new Error('x'), { code: 'INVALID_URI' }))).toStrictEqual({
+      code: 'INVALID_ARGUMENT',
+      message: 'x',
+      details: { cause: 'INVALID_URI' },
+    });
+  });
+
+  it('McpToolError の名前は McpToolError', () => {
+    expect(new McpToolError('BUSY', 'busy').name).toBe('McpToolError');
   });
 });
 
@@ -178,6 +215,7 @@ describe('waitForSession', () => {
    */
   function start(until: WaitUntil, current: SessionView | null, signal = new AbortController().signal) {
     const progress: number[] = [];
+    const state: { result: boolean | 'pending' } = { result: 'pending' };
     const waiting = waitForSession({
       until,
       timeoutMs: 1000,
@@ -186,7 +224,19 @@ describe('waitForSession', () => {
       subscribe,
       onProgress: (confirmed) => progress.push(confirmed),
     });
-    return { waiting, progress };
+    void waiting.then((reached) => {
+      state.result = reached;
+    });
+    /**
+     * 待機の結果を、保留中の処理を流してから返す（終わっていなければ pending）。
+     * 変異で待機が終わらなくなっても、テストのタイムアウトまで待たずに失敗させるため。
+     * @returns 結果
+     */
+    const settled = async (): Promise<boolean | 'pending'> => {
+      await vi.advanceTimersByTimeAsync(0);
+      return state.result;
+    };
+    return { waiting, progress, settled };
   }
 
   it.each<[Exclude<WaitUntil, 'any_change'>, SessionState, boolean]>([
@@ -200,48 +250,92 @@ describe('waitForSession', () => {
   });
 
   it('すでに到達していれば即座に true', async () => {
-    await expect(start('finished', viewAt('COMPLETED')).waiting).resolves.toBe(true);
+    expect(await start('finished', viewAt('COMPLETED')).settled()).toBe(true);
     expect(listeners.size).toBe(0);
   });
 
+  it('any_change は現在の状態が終わった状態でも、変化を待つ', async () => {
+    const { settled } = start('any_change', viewAt('COMPLETED'));
+    expect(await settled()).toBe('pending');
+    expect(listeners.size).toBe(1);
+  });
+
   it('到達するまで待ち、確定数が増えたら進捗を通知する', async () => {
-    const { waiting, progress } = start('paused', viewAt(REPLAYING, 0));
+    const { settled, progress } = start('paused', viewAt(REPLAYING, 0));
     publish(viewAt(REPLAYING, 1));
     publish(viewAt(REPLAYING, 1));
+    expect(await settled()).toBe('pending');
     publish(viewAt('PAUSED_VERIFY_FAILED', 2));
-    await expect(waiting).resolves.toBe(true);
+    expect(await settled()).toBe(true);
     expect(progress).toEqual([1, 2]);
     expect(listeners.size).toBe(0);
   });
 
-  it('any_change は状態・確定数・開閉の変化で終わる', async () => {
-    const { waiting } = start('any_change', viewAt(REPLAYING, 0));
+  it.each<[string, SessionView | null, SessionView | null]>([
+    ['確定数', viewAt(REPLAYING, 0), viewAt(REPLAYING, 1)],
+    ['状態', viewAt(REPLAYING, 0), viewAt('PAUSED_USER', 0)],
+    ['閉じた', viewAt(REPLAYING, 0), null],
+    ['開いた', null, viewAt(REPLAYING, 0)],
+  ])('any_change は%sの変化で終わり、変化のない通知では終わらない', async (_name, before, after) => {
+    const { settled } = start('any_change', before);
+    publish(before);
+    expect(await settled()).toBe('pending');
+    publish(after);
+    expect(await settled()).toBe(true);
+    expect(listeners.size).toBe(0);
+  });
+
+  it('リプレイ前から確定数 0 の進捗が現れても通知する', async () => {
+    const idle = sessionView({ state: 'PLANNING' });
+    const { settled, progress } = start('finished', idle);
     publish(viewAt(REPLAYING, 0));
-    publish(viewAt(REPLAYING, 1));
-    await expect(waiting).resolves.toBe(true);
-    const closed = start('any_change', viewAt(REPLAYING, 0));
-    publish(null);
-    await expect(closed.waiting).resolves.toBe(true);
+    expect(await settled()).toBe('pending');
+    expect(progress).toEqual([0]);
   });
 
   it('ワークスペースが閉じられたら false', async () => {
-    const { waiting } = start('finished', viewAt(REPLAYING));
+    const { settled } = start('finished', viewAt(REPLAYING));
     publish(null);
-    await expect(waiting).resolves.toBe(false);
+    expect(await settled()).toBe(false);
   });
 
   it('タイムアウトで false', async () => {
-    const { waiting } = start('finished', viewAt(REPLAYING));
-    vi.advanceTimersByTime(1000);
-    await expect(waiting).resolves.toBe(false);
+    const { settled } = start('finished', viewAt(REPLAYING));
+    await vi.advanceTimersByTimeAsync(999);
+    expect(await settled()).toBe('pending');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await settled()).toBe(false);
     expect(listeners.size).toBe(0);
   });
 
   it('中断されたら false（開始前に中断済みでも false）', async () => {
     const controller = new AbortController();
-    const { waiting } = start('finished', viewAt(REPLAYING), controller.signal);
+    const removed: string[] = [];
+    const original = controller.signal.removeEventListener.bind(controller.signal);
+    controller.signal.removeEventListener = (type: string, listener: never) => {
+      removed.push(type);
+      original(type, listener);
+    };
+    const { settled } = start('finished', viewAt(REPLAYING), controller.signal);
+    expect(await settled()).toBe('pending');
     controller.abort();
-    await expect(waiting).resolves.toBe(false);
-    await expect(start('finished', viewAt(REPLAYING), controller.signal).waiting).resolves.toBe(false);
+    expect(await settled()).toBe(false);
+    expect(removed).toEqual(['abort']);
+    expect(listeners.size).toBe(0);
+    expect(await start('finished', viewAt(REPLAYING), controller.signal).settled()).toBe(false);
+  });
+
+  it('到達して終わったら中断の監視を外す', async () => {
+    const controller = new AbortController();
+    const removed: string[] = [];
+    const original = controller.signal.removeEventListener.bind(controller.signal);
+    controller.signal.removeEventListener = (type: string, listener: never) => {
+      removed.push(type);
+      original(type, listener);
+    };
+    const { settled } = start('finished', viewAt(REPLAYING), controller.signal);
+    publish(viewAt('COMPLETED'));
+    expect(await settled()).toBe(true);
+    expect(removed).toEqual(['abort']);
   });
 });

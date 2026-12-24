@@ -115,11 +115,12 @@ describe('リプレイの境界条件', () => {
       tasks: [inRepoTask('hang', `${NODE} -e "setTimeout(() => {}, 60000)"`)],
     });
     const running = fixture.service.start();
-    await expect(fixture.service.start()).rejects.toMatchObject({ code: 'BUSY' });
+    await expect(fixture.service.start()).rejects.toMatchObject({ code: 'BUSY', message: '他の操作を実行中です' });
     await new Promise((resolve) => setTimeout(resolve, 1500));
     fixture.service.requestPause();
     await running;
     expect(fixture.workspace.store.current.replay?.pause).toMatchObject({ reason: 'user', recoveredFromCrash: false });
+    await expect(fixture.service.recoverHead()).rejects.toMatchObject({ code: 'INVALID_STATE' });
     await fixture.setVerification({ tasks: [inRepoTask('pass', PASS)] });
     await fixture.service.resume();
     expect(fixture.workspace.store.current.state).toBe(READY);
@@ -170,7 +171,10 @@ describe('リプレイの境界条件', () => {
       ...(WIN ? {} : { shell: 'sh' as const }),
     });
     await fixture.setVerification({ mode: 'all_commits', tasks: [task(WIN ? 'missing.cmd' : 'missing.sh')] });
-    await expect(fixture.service.start()).rejects.toMatchObject({ code: 'SCRIPT_NOT_FOUND' });
+    await expect(fixture.service.start()).rejects.toMatchObject({
+      code: 'SCRIPT_NOT_FOUND',
+      message: '外部スクリプトが見つかりません',
+    });
 
     const script = WIN ? 'verify.cmd' : 'verify.sh';
     const body = WIN
@@ -190,6 +194,7 @@ describe('リプレイの境界条件', () => {
       await repo.commit({ [APP]: 'v1\n' }, 'init');
     });
     await expect(fixture.service.resume()).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await expect(fixture.service.recoverHead()).rejects.toMatchObject({ code: 'INVALID_STATE' });
     await fixture.workspace.store.update((session) => ({
       ...session,
       recipe: { ...session.recipe, selectedBranches: [] },
@@ -214,6 +219,7 @@ describe('リプレイの境界条件', () => {
     });
     await expect(fixture.service.start()).rejects.toMatchObject({
       code: 'PLAN_BLOCKED',
+      message: 'Dry-Run にエラーがあるためリプレイを開始できません',
       details: ['INVALID_RENAMED_PATH'],
     });
     expect(fixture.workspace.store.current.state).toBe('PLANNING');

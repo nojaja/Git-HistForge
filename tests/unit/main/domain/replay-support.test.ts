@@ -75,10 +75,38 @@ describe('注釈付きタグの書き換え（docs/domain.md 2.4）', () => {
     expect(() => parseTag(Buffer.from('object xyz\ntype commit'))).toThrow('object');
   });
 
+  it('タグの解析: メッセージなし・値のないヘッダー・継続行・object の形式', () => {
+    const bare = parseTag(Buffer.from(`object ${A}\ntype\ngpgsig a\n b\n c\ntag v1`));
+    expect(bare.type).toBe('');
+    expect(bare.message.length).toBe(0);
+    expect(bare.headers.map(String)).toEqual([`object ${A}`, 'type', 'gpgsig a\n b\n c', 'tag v1']);
+    for (const object of [`x${A}`, `${A}x`]) {
+      expect(() => parseTag(Buffer.from(`object ${object}\ntype commit`))).toThrow(
+        'タグオブジェクトの object ヘッダが不正です',
+      );
+    }
+  });
+
+  it('SHA-256 署名のヘッダーも取り除く', () => {
+    const result = rewriteTagObject(Buffer.from(`object ${A}\ntype commit\ngpgsig-sha256 x\n y\ntag v1\n\nmsg\n`), {
+      target: B,
+      messageRules: [],
+      personRules: [],
+      lookupHash: null,
+    });
+    expect(result.content.toString()).toBe(`object ${B}\ntype commit\ntag v1\n\nmsg\n`);
+  });
+
   it.each([
     ['署名なし', 'msg\n', 'msg\n'],
     ['先頭が署名', '-----BEGIN SSH SIGNATURE-----\nx\n', ''],
     ['行の途中は署名とみなさない', 'a -----BEGIN PGP SIGNATURE-----\n', 'a -----BEGIN PGP SIGNATURE-----\n'],
+    ['先頭が署名付きメッセージ', '-----BEGIN SIGNED MESSAGE-----\nx\n', ''],
+    [
+      '複数の署名は最初の位置で切る',
+      'msg\n-----BEGIN SIGNED MESSAGE-----\nA\n-----BEGIN PGP SIGNATURE-----\nB\n',
+      'msg\n',
+    ],
   ])('署名の除去: %s', (_name, message, expected) => {
     expect(stripTagSignature(Buffer.from(message)).toString()).toBe(expected);
   });
@@ -139,6 +167,25 @@ describe('検証タスクの実行補助（docs/specs/verification-tasks.md 3.1�
     expect(isCollisionCandidate('dir/a.txt.histforge-conflict-2')).toBe(true);
     expect(isCollisionCandidate('dir/a.txt.histforge-conflict-x')).toBe(false);
     expect(isCollisionCandidate('dir/a.txt')).toBe(false);
+    expect(isCollisionCandidate('dir/a.txt.histforge-conflict-12')).toBe(true);
+    expect(isCollisionCandidate('dir/a.txt.histforge-conflict-1x')).toBe(false);
+    expect(isCollisionCandidate('dir/a.txt.histforge-conflict-x1')).toBe(false);
+    expect(isCollisionCandidate('dir/a.txt.histforge-conflict-')).toBe(false);
+  });
+
+  it('外部スクリプトの先頭の空白・引用符付きの名前・閉じない引用符・タブ区切り・空白を含む script ディレクトリを扱う', () => {
+    expect(resolveTaskCommand(task('   check.sh'), scriptDir)).toEqual({
+      command: join(scriptDir, 'check.sh'),
+      scriptPath: join(scriptDir, 'check.sh'),
+    });
+    expect(resolveTaskCommand(task('"check.sh" a'), scriptDir).command).toBe(`"${join(scriptDir, 'check.sh')}" a`);
+    expect(resolveTaskCommand(task('"check.sh a'), scriptDir)).toEqual({
+      command: `${join(scriptDir, '"check.sh')} a`,
+      scriptPath: join(scriptDir, '"check.sh'),
+    });
+    expect(resolveTaskCommand(task('check.sh\t-x'), scriptDir).command).toBe(`${join(scriptDir, 'check.sh')}\t-x`);
+    const spaced = join(process.cwd(), 'my scripts');
+    expect(resolveTaskCommand(task('run.sh -v'), spaced).command).toBe(`"${join(spaced, 'run.sh')}" -v`);
   });
 });
 
@@ -204,6 +251,13 @@ describe('完了サマリ', () => {
     };
     const first = findFirstChangedCommits(records, (sha) => parents[sha] ?? []);
     expect(first).toEqual(['2', '3', '5']);
+    const mixed = { '2': ['1'], '7': ['1', '2'] } as Record<string, string[]>;
+    expect(
+      findFirstChangedCommits(
+        [record('1', 'reused'), record('2', 'rewritten'), record('7', 'rewritten')],
+        (sha) => mixed[sha] ?? [],
+      ),
+    ).toEqual(['2']);
     expect(
       summarizeCompletion(records, {
         refMap: [],
@@ -222,5 +276,17 @@ describe('完了サマリ', () => {
       verifyRuns: 3,
       verifySkipped: 1,
     });
+    const stillMerge = record('7', 'rewritten', {
+      changes: { ...(records[3] as CommitMapRecord).changes },
+      newParents: ['2', '3'],
+    });
+    const extras = {
+      refMap: [],
+      tagsRetargeted: 0,
+      firstChangedCommits: [],
+      purgeVerified: true,
+      remoteVerifiedEmpty: true,
+    };
+    expect(summarizeCompletion([stillMerge], extras).mergesBecameNonMerge).toBe(0);
   });
 });

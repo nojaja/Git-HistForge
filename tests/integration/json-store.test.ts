@@ -76,7 +76,18 @@ describe('JSON / JSONL 永続化（docs/architecture.md 3章）', () => {
       await writeFile(file, '{"seq":1}\nnot-json\n{"seq":3}\n');
       const error = await readJsonl(file).catch((e) => e);
       expect(error).toBeInstanceOf(JsonlCorruptError);
-      expect(error).toMatchObject({ line: 2 });
+      expect(error).toMatchObject({
+        name: 'JsonlCorruptError',
+        line: 2,
+        path: file,
+        message: `JSONL ファイルの 2 行目を解析できません: ${file}`,
+      });
+    });
+
+    it('改行まで書かれていても解析できない最終行は書きかけとして切り捨てる', async () => {
+      const file = join(temp.path, 'tail.jsonl');
+      await writeFile(file, '{"seq":1}\n{"se\n');
+      await expect(readJsonl(file)).resolves.toEqual({ records: [{ seq: 1 }], truncatedBytes: 5 });
     });
   });
 });

@@ -1,9 +1,9 @@
-import { request } from 'node:http';
+import { Agent, request } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { McpHostError, McpHttpHost, tokenMatches } from '../../src/main/mcp/http-host';
 
 const TOKEN = 't'.repeat(43);
@@ -15,9 +15,12 @@ const INITIALIZE = JSON.stringify({
   params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'raw', version: '1' } },
 });
 
+const LIST_TOOLS = JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+
 interface RawResponse {
   status: number;
   headers: Record<string, string | string[] | undefined>;
+  body: string;
 }
 
 /**
@@ -38,9 +41,17 @@ async function freePort(): Promise<number> {
  * @param port ポート
  * @param path パス
  * @param headers ヘッダー
+ * @param agent 接続に使うエージェント（省略時は既定）
+ * @param body 本文（省略時は initialize）
  * @returns 応答
  */
-function post(port: number, path: string, headers: Record<string, string>): Promise<RawResponse> {
+function post(
+  port: number,
+  path: string,
+  headers: Record<string, string>,
+  agent?: Agent,
+  body: string = INITIALIZE,
+): Promise<RawResponse> {
   return new Promise((resolve, reject) => {
     const req = request(
       {
@@ -48,6 +59,7 @@ function post(port: number, path: string, headers: Record<string, string>): Prom
         port,
         path,
         method: 'POST',
+        ...(agent ? { agent } : {}),
         headers: {
           'content-type': 'application/json',
           accept: 'application/json, text/event-stream',
@@ -55,12 +67,15 @@ function post(port: number, path: string, headers: Record<string, string>): Prom
         },
       },
       (res) => {
-        res.resume();
-        res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers }));
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () =>
+          resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }),
+        );
       },
     );
     req.on('error', reject);
-    req.end(INITIALIZE);
+    req.end(body);
   });
 }
 
@@ -128,6 +143,137 @@ describe('McpHttpHost', () => {
     if (status === 401) expect(response.headers['www-authenticate']).toBe('Bearer');
   });
 
+  it.each<[string, string, Record<string, string>, number, unknown]>([
+    [
+      'トークン不一致',
+      '/mcp',
+      { authorization: `Bearer ${OTHER_TOKEN}` },
+      401,
+      { error: 'アクセストークンが違います' },
+    ],
+    ['許可しない Host', '/mcp', { host: 'evil.example:80' }, 403, { error: '許可されていない Host です' }],
+    ['許可しない Origin', '/mcp', { origin: 'http://evil.example' }, 403, { error: '許可されていない Origin です' }],
+    ['/mcp 以外のパス', '/other', {}, 404, { error: 'エンドポイントは /mcp です' }],
+    [
+      '未知のセッション ID',
+      '/mcp',
+      { 'mcp-session-id': 'unknown' },
+      404,
+      { jsonrpc: '2.0', error: { code: -32001, message: 'セッションが見つかりません' }, id: null },
+    ],
+  ])('%s の拒否は JSON の本文で理由を返す', async (_name, path, headers, status, body) => {
+    const response = await post(port, path, { authorization: `Bearer ${TOKEN}`, ...headers });
+    expect(response.status).toBe(status);
+    expect(response.headers['content-type']).toBe('application/json');
+    expect(JSON.parse(response.body)).toEqual(body);
+    expect(response.headers['www-authenticate']).toBe(status === 401 ? 'Bearer' : undefined);
+  });
+
+  it.each<[string, string, number]>([
+    ['小文字の bearer', `bearer ${TOKEN}`, 200],
+    ['複数の空白と末尾の空白', `Bearer   ${TOKEN}  `, 200],
+    ['先頭に余分な文字', `xBearer ${TOKEN}`, 401],
+    ['トークンの後に余分な語', `Bearer ${TOKEN} extra`, 401],
+    ['トークンの一部', `Bearer ${TOKEN.slice(1)}`, 401],
+  ])('Authorization（%s）は %s', async (_name, authorization, status) => {
+    expect((await post(port, '/mcp', { authorization })).status).toBe(status);
+  });
+
+  it('接続がなければ開始・停止で接続数を通知しない', async () => {
+    await host.start(port, TOKEN);
+    await host.stop();
+    expect(clientCounts).toEqual([]);
+  });
+
+  it('待ち受け中に開始し直しても、同じポートで待ち受けられる', async () => {
+    await host.start(port, OTHER_TOKEN);
+    expect((await post(port, '/mcp', { authorization: `Bearer ${OTHER_TOKEN}` })).status).toBe(200);
+  });
+
+  it('停止は keep-alive の接続を待たずに終わり、すぐ同じポートで待ち受けられる', async () => {
+    const agent = new Agent({ keepAlive: true });
+    try {
+      await post(port, '/other', { authorization: `Bearer ${TOKEN}` }, agent);
+      const started = Date.now();
+      await host.stop();
+      expect(Date.now() - started).toBeLessThan(2000);
+      const next = new McpHttpHost({ createServer: createTestServer });
+      await next.start(port, TOKEN);
+      await next.stop();
+    } finally {
+      agent.destroy();
+    }
+  });
+
+  it('セッションを終了すると接続数が減り、通知される', async () => {
+    const client = await connect(port, TOKEN);
+    expect(host.clients).toBe(1);
+    await (client.transport as StreamableHTTPClientTransport).terminateSession();
+    await expect.poll(() => host.clients).toBe(0);
+    expect(clientCounts).toEqual([1, 0]);
+    await client.close();
+  });
+
+  it('停止すると接続を切断し、接続数 0 を一度だけ通知する', async () => {
+    const first = await connect(port, TOKEN);
+    const second = await connect(port, TOKEN);
+    await host.stop();
+    expect(host.clients).toBe(0);
+    expect(clientCounts).toEqual([1, 2, 0]);
+    await Promise.all([first.close(), second.close()]);
+  });
+
+  it('初期化でない要求は接続にせず、作った MCP サーバーを閉じる', async () => {
+    await host.stop();
+    const servers: McpServer[] = [];
+    const counting = new McpHttpHost({
+      createServer: () => {
+        const server = createTestServer();
+        vi.spyOn(server, 'close');
+        servers.push(server);
+        return server;
+      },
+    });
+    await counting.start(port, TOKEN);
+    try {
+      const response = await post(port, '/mcp', { authorization: `Bearer ${TOKEN}` }, undefined, LIST_TOOLS);
+      expect(response.status).toBe(400);
+      expect(counting.clients).toBe(0);
+      expect(servers).toHaveLength(1);
+      expect(servers[0]?.close).toHaveBeenCalledTimes(1);
+      const client = await connect(port, TOKEN);
+      expect(servers[1]?.close).not.toHaveBeenCalled();
+      await client.close();
+    } finally {
+      await counting.stop();
+    }
+  });
+
+  it('待ち受け開始後のサーバーのエラーではプロセスを落とさない', async () => {
+    const server = (host as unknown as { http: { emit(event: string, error: Error): boolean } }).http;
+    // 待ち受けの開始を待つ once の処理が残っていても、2 回目以降のエラーも受け止める
+    expect(() => server.emit('error', new Error('socket'))).not.toThrow();
+    expect(() => server.emit('error', new Error('socket'))).not.toThrow();
+    expect((await post(port, '/mcp', { authorization: `Bearer ${TOKEN}` })).status).toBe(200);
+  });
+
+  it('接続の準備で失敗した要求は 500 と理由を返す', async () => {
+    await host.stop();
+    const failing = new McpHttpHost({
+      createServer: () => {
+        throw new Error('サーバーを作れません');
+      },
+    });
+    await failing.start(port, TOKEN);
+    try {
+      const response = await post(port, '/mcp', { authorization: `Bearer ${TOKEN}` });
+      expect(response.status).toBe(500);
+      expect(JSON.parse(response.body)).toEqual({ error: 'サーバーを作れません' });
+    } finally {
+      await failing.stop();
+    }
+  });
+
   it('localhost の Host と同一の Origin は受け付ける', async () => {
     const response = await post(port, '/mcp', {
       host: `localhost:${port}`,
@@ -141,7 +287,11 @@ describe('McpHttpHost', () => {
     const second = new McpHttpHost({ createServer: createTestServer });
     const failure = await second.start(port, TOKEN).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(McpHostError);
-    expect((failure as McpHostError).code).toBe('PORT_IN_USE');
+    expect(failure).toMatchObject({
+      name: 'McpHostError',
+      code: 'PORT_IN_USE',
+      message: `ポート ${port} は使用中です`,
+    });
     await second.stop();
   });
 

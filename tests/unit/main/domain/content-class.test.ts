@@ -35,12 +35,14 @@ describe('バイナリ判定（docs/domain.md 3.1）', () => {
     ['assets/logo.png', ['jpg'], false],
     ['Makefile', ['png'], false],
     ['archive.tar.gz', ['gz'], true],
+    ['config/.psd', ['psd'], false],
   ])('拡張子の除外リスト判定（%s, %o）', (path, denylist, expected) => {
     expect(hasDeniedExtension(path, denylist)).toBe(expected);
   });
 
   it.each([
     ['submodule', { mode: '160000', path: 'vendor/lib' }, null, 'submodule'],
+    ['内容を読めた submodule', { mode: '160000', path: 'vendor/lib' }, Buffer.from('x'), 'submodule'],
     ['symlink', { mode: '120000', path: 'link' }, Buffer.from('target'), 'symlink'],
     ['拡張子除外', { mode: '100644', path: 'a.psd' }, Buffer.from('text'), 'denied_extension'],
     ['LFS ポインタ', { mode: '100644', path: 'big.bin' }, Buffer.from(LFS_POINTER), 'lfs_pointer'],

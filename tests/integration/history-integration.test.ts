@@ -1,9 +1,11 @@
-import { mkdir, readFile, readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { HistoryIntegrationMode } from '@shared/types/integration';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { prepareHistoryIntegration, publishHistoryIntegration } from '../../src/main/infra/history-integration';
 import { createControllerFixture } from '../helpers/app-controller-fixture';
+import { inRepoTask, NODE } from '../helpers/replay-fixture';
 import { createTestRepo } from '../helpers/git-repo';
 import { createTempDir } from '../helpers/temp-dir';
 
@@ -11,6 +13,7 @@ const MERGE_ARGS = ['-c', 'user.name=Test', '-c', 'user.email=test@example.com',
 const INSERT_IN_PRIMARY = 'primary-insert';
 const APPEND_TO_PRIMARY = 'primary-tail';
 const APPEND_TO_ADDED = 'added-tail';
+const MIRRORS_DIR = '.source-mirrors';
 
 /** ミラーのファイル一覧とバイト列を記録する。 */
 async function snapshot(dir: string): Promise<Map<string, Buffer>> {
@@ -27,6 +30,9 @@ async function snapshot(dir: string): Promise<Map<string, Buffer>> {
 }
 
 const cleanup: Array<() => Promise<void>> = [];
+
+/** 複数のリポジトリの取り込み・リプレイ・最終化を行うため、重い結合テストと同じ上限にする。 */
+const HEAVY = { timeout: 60_000 };
 afterEach(async () => {
   await Promise.all(cleanup.splice(0).map((dispose) => dispose()));
 });
@@ -78,15 +84,15 @@ async function setupPlacements(dispose: Array<() => Promise<void>>) {
   };
 }
 
-describe('4 通りのつなぎ方', () => {
+describe('4 通りのつなぎ方', HEAVY, () => {
   const dispose: Array<() => Promise<void>> = [];
   let fixture: Awaited<ReturnType<typeof setupPlacements>>;
   beforeAll(async () => {
     fixture = await setupPlacements(dispose);
-  });
+  }, HEAVY.timeout);
   afterAll(async () => {
     for (const release of dispose) await release();
-  });
+  }, HEAVY.timeout);
 
   it.each([INSERT_IN_PRIMARY, APPEND_TO_PRIMARY, 'added-cutoff', APPEND_TO_ADDED] as const)(
     '%s の履歴を出力する',
@@ -105,6 +111,7 @@ describe('4 通りのつなぎ方', () => {
       expect(preview.commits.at(-1)?.from).toBe(expected.at(-1));
       expect(preview.commits[0]?.parents).toEqual([selection.base]);
       const path = await controller.publishIntegration();
+      expect(basename(path)).toBe('output');
       const history = await primary.git.runText(['rev-list', 'HEAD'], { cwd: path });
       expect(history.trim().split('\n')).toContain(selection.base);
       expect(history.trim().split('\n').includes(b1)).toBe(mode === APPEND_TO_ADDED);
@@ -135,9 +142,99 @@ describe('4 通りのつなぎ方', () => {
     ).rejects.toThrow(/shared\.txt/);
     expect(controller.currentView()?.session.historyIntegration).toEqual(previous);
   });
+
+  const TAIL_ERROR = '末尾への追加では、先に残すブランチの先端を選んでください';
+  it.each([
+    { name: 'A の末尾が先端でない', mode: APPEND_TO_PRIMARY, pick: 'a0', branch: 'stitched', error: TAIL_ERROR },
+    { name: 'B の末尾が先端でない', mode: APPEND_TO_ADDED, pick: 'b0', branch: 'stitched', error: TAIL_ERROR },
+    {
+      name: '出力ブランチ名が A のブランチと大文字小文字違いで重なる',
+      mode: APPEND_TO_PRIMARY,
+      pick: 'base',
+      branch: 'Side-A',
+      error: '先に残すリポジトリで使用されていない出力ブランチ名を指定してください',
+    },
+    {
+      name: '挿入後に引き継ぐ位置が A の先端でない',
+      mode: INSERT_IN_PRIMARY,
+      pick: 'base',
+      branch: 'stitched',
+      continueThrough: 'a2',
+      error: '挿入位置より後にある A のブランチ先端を選んでください',
+    },
+  ] as const)('$name 統合は保存しない', async ({ mode, pick, branch, error, ...rest }) => {
+    const { controller, sourceId, cases, a2 } = fixture;
+    const selection = cases[mode];
+    const commits: Record<string, string> = {
+      a0: cases[INSERT_IN_PRIMARY].base,
+      b0: cases[INSERT_IN_PRIMARY].start,
+      a2,
+      base: selection.base,
+    };
+    const previous = controller.currentView()?.session.historyIntegration;
+    await expect(
+      controller.saveIntegration({
+        mode,
+        sourceId,
+        sourceBranch: '',
+        branch,
+        base: commits[pick] as string,
+        start: selection.start,
+        end: selection.end,
+        ...('continueThrough' in rest ? { continueThrough: commits[rest.continueThrough] } : {}),
+      }),
+    ).rejects.toThrow(error);
+    expect(controller.currentView()?.session.historyIntegration).toEqual(previous);
+  });
+
+  it.each([
+    { targetBranch: 'missing', branch: 'missing', error: '統合先は A のブランチを指定してください' },
+    { branch: 'main/new', error: '新規ブランチには編集元 A に存在しない名前を指定してください' },
+  ])('統合先 $branch は設定しない', async ({ error, ...names }) => {
+    const { controller, sourceId, cases } = fixture;
+    const previous = controller.currentView()?.session.historyIntegration;
+    const { base, start, end } = cases[APPEND_TO_PRIMARY];
+    await expect(
+      controller.configureIntegration({
+        mode: APPEND_TO_PRIMARY,
+        sourceId,
+        sourceBranch: '',
+        base,
+        start,
+        end,
+        ...names,
+      }),
+    ).rejects.toThrow(error);
+    expect(controller.currentView()?.session.historyIntegration).toEqual(previous);
+  });
+
+  it('B の末尾へ A の全ブランチを予測でつなぐと、既定ブランチ以外は接尾辞付きの名前になる', async () => {
+    const { controller, sourceId, b1, aTip, conflict } = fixture;
+    const configure = (branch: string) =>
+      controller.configureIntegration({
+        mode: APPEND_TO_ADDED,
+        sourceId,
+        base: b1,
+        start: '',
+        sourceBranch: '',
+        branch,
+      });
+    const recipe = controller.currentView()?.session.recipe;
+    if (!recipe) throw new Error('レシピがありません');
+    await configure('joined');
+    const prediction = await controller.dryRun(recipe);
+    expect(prediction.integrationError).toBeUndefined();
+    const to = (from: string) => prediction.integration?.commits.find((commit) => commit.from === from)?.to;
+    expect(prediction.integration?.branches).toEqual({
+      joined: to(aTip),
+      'joined-conflict': to(conflict),
+      'joined-side-a': expect.any(String),
+    });
+    await expect(controller.publishIntegration()).rejects.toThrow('通常のリプレイから統合を実行してください');
+  });
 });
 
-describe('複数編集元からの履歴統合', () => {
+describe('複数編集元からの履歴統合', HEAVY, () => {
   it.each<HistoryIntegrationMode>([APPEND_TO_PRIMARY, APPEND_TO_ADDED])(
     '統合する B の履歴にも編集レシピを一度適用する (%s)',
     async (mode) => {
@@ -147,12 +244,16 @@ describe('複数編集元からの履歴統合', () => {
       const { controller } = createControllerFixture(workspace.path);
       const replacement = 'token-token';
       const removedPath = 'remove.txt';
+      const addedOnlyPath = 'b-only.txt';
       cleanup.push(async () => {
         await controller.shutdown();
         await Promise.all([primary.cleanup(), added.cleanup(), workspace.cleanup()]);
       });
-      const a = await primary.commit({ 'a.txt': 'token' }, 'A');
-      const firstB = await added.commit({ 'first.txt': 'token', [removedPath]: 'private' }, 'B first token');
+      const a = await primary.commit({ 'a.txt': 'token', [removedPath]: 'A private' }, 'A');
+      const firstB = await added.commit(
+        { 'first.txt': 'token', [removedPath]: 'private', [addedOnlyPath]: 'B only' },
+        'B first token',
+      );
       const b = await added.commit({ 'b.txt': 'token' }, 'B token');
       const view = await controller.createWorkspace({
         sourceUri: primary.path,
@@ -174,7 +275,10 @@ describe('複数編集元からの履歴統合', () => {
             targets: { fileContent: true, commitMessage: true, filePath: false, authorCommitter: false },
           },
         ],
-        deleteRules: [{ id: 'delete', enabled: true, kind: 'path' as const, pattern: removedPath }],
+        deleteRules: [
+          { id: 'delete', enabled: true, kind: 'path' as const, pattern: removedPath },
+          { id: 'delete-b', enabled: true, kind: 'path' as const, pattern: addedOnlyPath },
+        ],
       };
       await controller.configureIntegration({
         mode,
@@ -190,10 +294,12 @@ describe('複数編集元からの履歴統合', () => {
       const integrated = prediction.integration;
       const predictedB = (fromB ? integrated?.retained : integrated?.commits)?.find(({ from }) => from === b);
       expect(predictedB?.subject).toBe(`B ${replacement}`);
-      expect(prediction.deletedPaths).toContainEqual({
-        path: removedPath,
-        commits: fromB ? 2 : 1,
-        ruleIds: ['delete'],
+      expect(prediction.deletedPaths).toEqual([
+        { path: addedOnlyPath, commits: fromB ? 2 : 1, ruleIds: ['delete-b'] },
+        { path: removedPath, commits: fromB ? 3 : 2, ruleIds: ['delete'] },
+      ]);
+      expect(prediction.ruleHits).toMatchObject({
+        replace: fromB ? { commits: 3, occurrences: 5 } : { commits: 2, occurrences: 4 },
       });
       expect(
         integrated?.retained?.some(({ from, subject }) => from === firstB && subject === `B first ${replacement}`),
@@ -210,7 +316,15 @@ describe('複数編集元からの履歴統合', () => {
       const rowB = rows.findIndex(({ sha }) => sha === predictedB?.to);
       expect(rows[rowB]?.badges).toEqual(expect.arrayContaining(['replacement', 'parents']));
       expect(rows.some(({ integration, badges }) => integration && badges.includes('deletions'))).toBe(true);
-      expect(await history.search({ viewId: graph.viewId, side: 'right', query: 'ファイル削除', regex: false, caseSensitive: false })).not.toEqual([]);
+      expect(
+        await history.search({
+          viewId: graph.viewId,
+          side: 'right',
+          query: 'ファイル削除',
+          regex: false,
+          caseSensitive: false,
+        }),
+      ).not.toEqual([]);
       const detail = await history.commitDetail(graph.viewId, 'right', rowB);
       const replaced = detail?.files.find(({ path }) => path === 'b.txt')?.replacement;
       expect(replaced).toBeDefined();
@@ -221,9 +335,47 @@ describe('複数編集元からの履歴統合', () => {
         after: { side: 'right', blob: replaced?.newBlob ?? null, path: 'b.txt' },
       });
       expect(content).toMatchObject({ kind: 'text', before: { text: 'token' }, after: { text: replacement } });
+      const log = join(workspace.path, 'verified.log');
+      const script = join(workspace.path, 'record.js');
+      await writeFile(
+        script,
+        `const e = process.env; require('node:fs').appendFileSync(${JSON.stringify(log)}, [e.HISTFORGE_ORIG_COMMIT_SHA, e.HISTFORGE_NEW_COMMIT_SHA, e.HISTFORGE_REPLAY_INDEX + '/' + e.HISTFORGE_REPLAY_TOTAL].join(' ') + '\\n');`,
+      );
+      await controller.saveVerification({
+        ...view.session.verification,
+        mode: 'all_commits',
+        tasks: [inRepoTask('record', `${NODE} "${script}"`)],
+      });
       await controller.saveRecipe(recipe, recipe.revision);
       await controller.runReplay({ kind: 'start' });
       await controller.runReplay({ kind: 'finalize' });
+      const outputMain = (await primary.git.runText(['rev-parse', 'main'], { cwd: view.paths.outputRepo })).trim();
+      const labels = new Map([
+        [a, 'A'],
+        [outputMain, 'A output'],
+        [firstB, 'B first'],
+        [b, 'B'],
+      ]);
+      const verified = (await readFile(log, 'utf8'))
+        .trim()
+        .split('\n')
+        .map((line) => {
+          const [orig = '', next = '', position] = line.split(' ');
+          return [labels.get(orig) ?? orig, next === orig ? 'same' : 'new', position];
+        });
+      expect(verified).toEqual(
+        fromB
+          ? [
+              ['A', 'new', '1/1'],
+              ['B first', 'new', '1/3'],
+              ['B', 'new', '2/3'],
+              ['A output', 'new', '3/3'],
+            ]
+          : [
+              ['A', 'new', '1/1'],
+              ['B', 'new', '1/1'],
+            ],
+      );
       const output = view.paths.outputRepo;
       expect((await primary.git.runText(['rev-parse', 'joined'], { cwd: output })).trim()).toBe(
         integrated?.branches.joined,
@@ -310,7 +462,7 @@ describe('複数編集元からの履歴統合', () => {
       const inputs = [
         added.path,
         join(view.paths.root, '.source-mirror'),
-        join(view.paths.root, '.source-mirrors', source.id),
+        join(view.paths.root, MIRRORS_DIR, source.id),
       ];
       const originalFiles = await Promise.all(inputs.map(snapshot));
       const prediction = await controller.dryRun(view.session.recipe);
@@ -401,8 +553,90 @@ describe('複数編集元からの履歴統合', () => {
       await expect(history.rows(request)).rejects.toThrow();
       expect(controller.currentView()?.session.additionalSources).toEqual([]);
       expect(controller.currentView()?.session.historyIntegration).toBeUndefined();
-      expect(await readdir(join(view.paths.root, '.source-mirrors'))).toEqual([]);
+      expect(await readdir(join(view.paths.root, MIRRORS_DIR))).toEqual([]);
       expect(await added.run(['rev-parse', 'HEAD'])).toBe(base);
+    } finally {
+      await controller.shutdown();
+    }
+  });
+
+  it('相対パス・ブランチのない履歴・浅い履歴・計画中以外では編集元を追加しない', async () => {
+    const primary = await createTestRepo();
+    const empty = await createTestRepo();
+    const deep = await createTestRepo();
+    const workspace = await createTempDir();
+    cleanup.push(primary.cleanup, empty.cleanup, deep.cleanup, workspace.cleanup);
+    const { controller } = createControllerFixture(workspace.path);
+    await primary.commit({ 'a.txt': 'A' }, 'init');
+    await deep.commit({ 'b.txt': 'B0' }, 'B0');
+    await deep.commit({ 'b.txt': 'B1' }, 'B1');
+    const shallow = join(workspace.path, 'shallow');
+    await primary.git.runText(['clone', '-q', '--depth', '1', pathToFileURL(deep.path).href, shallow], {
+      cwd: workspace.path,
+    });
+    try {
+      const view = await controller.createWorkspace({
+        sourceUri: primary.path,
+        parentDir: workspace.path,
+        workspaceName: 'reject',
+      });
+      await expect(controller.addIntegrationSource('relative/repo')).rejects.toThrow(
+        'ローカルリポジトリの絶対パスを指定してください',
+      );
+      await expect(controller.addIntegrationSource(empty.path)).rejects.toThrow('編集元にブランチがありません');
+      await expect(controller.addIntegrationSource(shallow)).rejects.toThrow(
+        '完全な SHA-1 履歴のリポジトリを指定してください',
+      );
+      expect(controller.currentView()?.session.additionalSources ?? []).toEqual([]);
+      expect(await readdir(join(view.paths.root, MIRRORS_DIR))).toEqual([]);
+      await controller.runReplay({ kind: 'start' });
+      await expect(controller.addIntegrationSource(deep.path)).rejects.toThrow('計画中のみ履歴統合を変更できます');
+    } finally {
+      await controller.shutdown();
+    }
+  }, 60_000);
+
+  it('統合に使っていない編集元の削除は、ほかの編集元と統合設定を残す', async () => {
+    const primary = await createTestRepo();
+    const kept = await createTestRepo();
+    const removed = await createTestRepo();
+    const workspace = await createTempDir();
+    cleanup.push(primary.cleanup, kept.cleanup, removed.cleanup, workspace.cleanup);
+    const { controller } = createControllerFixture(workspace.path);
+    await primary.commit({ 'a.txt': 'A' }, 'init');
+    const base = await kept.commit({ 'b.txt': 'B' }, 'init');
+    await removed.commit({ 'c.txt': 'C' }, 'init');
+    try {
+      const view = await controller.createWorkspace({
+        sourceUri: primary.path,
+        parentDir: workspace.path,
+        workspaceName: 'keep',
+      });
+      const keptSource = await controller.addIntegrationSource(kept.path);
+      const removedSource = await controller.addIntegrationSource(removed.path);
+      await controller.configureIntegration({
+        sourceId: keptSource.id,
+        mode: APPEND_TO_ADDED,
+        base,
+        start: '',
+        sourceBranch: '',
+        branch: 'attached',
+      });
+      const mirrors = join(view.paths.root, MIRRORS_DIR);
+      const keptMirrors = (await readdir(mirrors)).filter((name) => !name.startsWith('removed-'));
+      await controller.removeIntegrationSource(removedSource.id);
+      const session = controller.currentView()?.session;
+      expect(session?.additionalSources?.map(({ id }) => id)).toEqual([keptSource.id]);
+      expect(session?.historyIntegration?.request).toMatchObject({ sourceId: keptSource.id, branch: 'attached' });
+      expect((await readdir(mirrors)).length).toBe(keptMirrors.length - 1);
+      await expect(controller.removeIntegrationSource(removedSource.id)).rejects.toThrow(
+        '追加した編集元が見つかりません',
+      );
+      expect(await readdir(mirrors)).toHaveLength(keptMirrors.length - 1);
+      await controller.runReplay({ kind: 'start' });
+      await expect(controller.removeIntegrationSource(keptSource.id)).rejects.toThrow(
+        '計画中のみ履歴統合を変更できます',
+      );
     } finally {
       await controller.shutdown();
     }
@@ -569,6 +803,19 @@ describe('複数編集元からの履歴統合', () => {
     await imported.run(['switch', '-c', 'invalid', tip]);
     await imported.run([...MERGE_ARGS, 'older merge', 'older']);
     const outsideTip = await imported.run(['rev-parse', 'HEAD']);
+    await imported.run([
+      '-c',
+      'user.name=Test',
+      '-c',
+      'user.email=test@example.com',
+      'tag',
+      '-a',
+      '-m',
+      'tag',
+      'tip-tag',
+      tip,
+    ]);
+    const tipTag = await imported.run(['rev-parse', 'tip-tag']);
     const [one, two, stage, output] = ['one', 'two', 'stage', 'output'].map((name) => join(workspace.path, name)) as [
       string,
       string,
@@ -594,12 +841,47 @@ describe('複数編集元からの履歴統合', () => {
     expect(plan.commits).toHaveLength(4);
     expect(plan.commits[0]?.parents).toEqual([base]);
     expect(plan.commits.at(-1)?.parents).toEqual([mapped.get(main), mapped.get(side)]);
-    expect(plan.changes).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ status: 'D', path: 'primary.txt' }),
-        expect.objectContaining({ status: 'A', path: 'start.bin' }),
-      ]),
-    );
+    expect(plan.changes).toEqual([
+      { status: 'D', path: 'primary.txt' },
+      { status: 'A', path: 'start.bin' },
+    ]);
+    expect(plan.commits.map(({ subject }) => subject)).toEqual(['start', 'main', 'side', 'merge side']);
+    expect(plan.commits.map(({ authorName }) => authorName)).toEqual([...Array(3).fill('Test Author'), 'Test']);
+    expect(plan.commits.every(({ authorTime }) => Number.isInteger(authorTime))).toBe(true);
+    const newestFirst = [...plan.commits].reverse();
+    expect(
+      plan.graph.rows.map(({ index, sha, origSha, subject, authorName, authorTime, refs, badges }) => ({
+        index,
+        sha,
+        origSha,
+        subject,
+        authorName,
+        authorTime,
+        refs,
+        badges,
+      })),
+    ).toEqual([
+      ...newestFirst.map((commit, index) => ({
+        index,
+        sha: commit.to,
+        origSha: commit.from,
+        subject: commit.subject,
+        authorName: commit.authorName,
+        authorTime: commit.authorTime,
+        refs: index === 0 ? ['refs/heads/integrated'] : [],
+        badges: ['parents'],
+      })),
+      {
+        index: 4,
+        sha: base,
+        origSha: base,
+        subject: 'この直後につなぐ',
+        authorName: '',
+        authorTime: null,
+        refs: [],
+        badges: [],
+      },
+    ]);
     await publishHistoryIntegration(git, stage, output, 'integrated');
     const run = (args: string[]) => git.runText(args, { cwd: output });
     for (const commit of plan.commits) {
@@ -627,6 +909,17 @@ describe('複数編集元からの履歴統合', () => {
         branch: 'invalid',
       }),
     ).rejects.toThrow(/移行範囲外の親があります/);
+    await expect(
+      prepareHistoryIntegration(git, {
+        primary: one,
+        source: two,
+        stage: rejected,
+        base,
+        start,
+        tip: tipTag,
+        branch: 'tag',
+      }),
+    ).rejects.toThrow('タグIDではなくコミットIDを指定してください');
     await expect(git.runText(['show-ref', '--verify', 'refs/heads/invalid'], { cwd: rejected })).rejects.toThrow();
   });
 });

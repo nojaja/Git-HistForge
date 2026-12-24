@@ -12,7 +12,7 @@
     "\temail = sandbox@example.com"
   ],
   "testEnv": { "CI": "1" },
-  "memoryMB": 16384,
+  "memoryMB": 32768,
   "timeoutMin": 720,
   "syncIntervalSec": 60,
   "coverageCheck": {
@@ -21,7 +21,22 @@
   },
   "parts": {
     "main-domain": { "include": ["src/main/domain/**/*.ts"], "tsconfig": "tsconfig.node.json" },
-    "main-infra": { "include": ["src/main/infra/**/*.ts"], "tsconfig": "tsconfig.node.json" },
+    "main-infra-core": {
+      "include": ["src/main/infra/cat-file-parser.ts", "src/main/infra/execution-logger.ts", "src/main/infra/external-launcher.ts", "src/main/infra/git-env.ts", "src/main/infra/git-version-probe.ts", "src/main/infra/json-file.ts", "src/main/infra/jsonl-file.ts", "src/main/infra/recent-workspaces.ts", "src/main/infra/settings-file.ts"],
+      "tsconfig": "tsconfig.node.json"
+    },
+    "main-infra-repo": {
+      "include": ["src/main/infra/history-integration.ts", "src/main/infra/mirror-repo.ts", "src/main/infra/mirror-update.ts", "src/main/infra/object-writer.ts", "src/main/infra/output-repo.ts"],
+      "tsconfig": "tsconfig.node.json"
+    },
+    "main-infra-process": {
+      "include": ["src/main/infra/cat-file-batch.ts", "src/main/infra/git-cli.ts", "src/main/infra/persistent-process.ts", "src/main/infra/process-runner.ts", "src/main/infra/task-runner.ts"],
+      "tsconfig": "tsconfig.node.json"
+    },
+    "main-infra-killer": {
+      "include": ["src/main/infra/process-tree-killer.ts"],
+      "tsconfig": "tsconfig.node.json"
+    },
     "main-services": { "include": ["src/main/services/**/*.ts"], "tsconfig": "tsconfig.node.json" },
     "main-mcp": { "include": ["src/main/mcp/**/*.ts"], "tsconfig": "tsconfig.node.json" },
     "main-entry": { "include": ["src/main/*.ts", "src/main/ipc/**/*.ts"], "tsconfig": "tsconfig.node.json" },

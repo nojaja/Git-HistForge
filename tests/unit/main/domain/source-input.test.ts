@@ -3,6 +3,15 @@ import { findHashTokens, ShaPrefixIndex } from '../../../../src/main/domain/hash
 import { inferRepoName, parseSourceUri } from '../../../../src/main/domain/source-uri';
 import { findCaseCollisions, windowsPathProblem } from '../../../../src/main/domain/windows-path';
 
+/** 入力 URI のエラーごとの利用者向けメッセージ。 */
+const SOURCE_URI_MESSAGES: Record<string, string> = {
+  EMPTY: 'リポジトリの URI またはパスを入力してください',
+  HAS_CREDENTIALS:
+    'URI に認証情報（ユーザー名・パスワード・トークン）を含めないでください。OS / Git の認証機構（Git Credential Manager・SSH Agent 等）を使用してください',
+  UNSUPPORTED_SCHEME: '対応していない形式です（HTTPS / SSH / ローカルパスのみ）',
+  RELATIVE_PATH: 'ローカルパスは絶対パスで指定してください',
+};
+
 describe('入力 URI の解析（docs/specs/workspace-and-session.md 3.2）', () => {
   it.each([
     ['https://github.com/org/repo.git', 'https'],
@@ -13,6 +22,7 @@ describe('入力 URI の解析（docs/specs/workspace-and-session.md 3.2）', ()
     ['\\\\server\\share\\repo', 'local'],
     ['/home/user/my-repo', 'local'],
     ['file:///home/user/my-repo', 'local'],
+    ['HTTPS://github.com/org/repo.git', 'https'],
   ])('%s は %s として受け付ける', (input, kind) => {
     expect(parseSourceUri(`  ${input} `)).toEqual({ ok: true, kind, uri: input });
   });
@@ -25,8 +35,10 @@ describe('入力 URI の解析（docs/specs/workspace-and-session.md 3.2）', ()
     ['http://example.com/repo.git', 'UNSUPPORTED_SCHEME'],
     ['ftp://example.com/repo.git', 'UNSUPPORTED_SCHEME'],
     ['relative/path', 'RELATIVE_PATH'],
+    ['dir/git@host:org/repo.git', 'RELATIVE_PATH'],
+    ['repo https://example.com/x', 'RELATIVE_PATH'],
   ])('%s は %s エラー', (input, code) => {
-    expect(parseSourceUri(input)).toMatchObject({ ok: false, code });
+    expect(parseSourceUri(input)).toEqual({ ok: false, code, message: SOURCE_URI_MESSAGES[code] });
   });
 
   it.each([
@@ -71,12 +83,21 @@ describe('Windows 非互換パス', () => {
     ['dir./file', 'TRAILING_DOT_OR_SPACE'],
     ['src/main.ts', null],
     ['auxiliary/x', null],
+    ['myaux', null],
+    ['com1', 'RESERVED_NAME'],
+    ['com0', null],
+    ['lpt9.txt', 'RESERVED_NAME'],
+    ['lpt0', null],
+    ['nul.tar.gz', 'RESERVED_NAME'],
+    ['a\u0001b', 'INVALID_CHARACTER'],
+    ['a\u001fb', 'INVALID_CHARACTER'],
+    ['a\u0020b', null],
   ])('%s → %s', (path, expected) => {
     expect(windowsPathProblem(path)).toBe(expected);
   });
 
   it('大文字小文字だけが異なるパスの組を返す', () => {
-    expect(findCaseCollisions(['README.md', 'readme.md', 'src/a.ts', 'Src/b.ts'])).toEqual([
+    expect(findCaseCollisions(['README.md', 'readme.md', 'src/a.ts', 'Src/b.ts', 'straße', 'STRASSE'])).toEqual([
       ['README.md', 'readme.md'],
     ]);
   });

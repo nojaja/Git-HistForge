@@ -175,6 +175,7 @@ describe('PlanService（docs/specs/rewrite-rules-and-plan.md 第4節）', () => 
         plan.saveRecipe(aborted.store.current.recipe, aborted.store.current.recipe.revision),
       ).rejects.toMatchObject({
         code: 'NOT_EDITABLE',
+        message: '状態 ABORTED ではレシピを編集できません',
       });
     });
   });

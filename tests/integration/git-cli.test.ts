@@ -75,6 +75,16 @@ describe('GitCli（実 git CLI）', () => {
     expect(killed).toHaveLength(1);
   });
 
+  it('プロセスツリー終了処理がなくても中断でき、中断エラーは操作名を示す', async () => {
+    const git = new GitCli();
+    await expect(git.run(['--version'], { cwd: repo.path, signal: AbortSignal.abort() })).rejects.toMatchObject({
+      name: 'GitAbortedError',
+      message: 'git --version を中断しました',
+      args: ['--version'],
+    });
+    expect(new GitAbortedError([]).message).toBe('git  を中断しました');
+  });
+
   it('git が見つからない場合は GitNotFoundError', async () => {
     const missing = new GitCli({ gitExecutable: join(repo.path, 'no-such-git') });
     await expect(missing.run(['--version'], { cwd: repo.path })).rejects.toBeInstanceOf(GitNotFoundError);

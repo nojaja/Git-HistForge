@@ -23,6 +23,7 @@ describe('AppController', () => {
   let spawned: DetachedCommand[];
   let opened: string[];
   let controller: AppController;
+  let git: GitCli;
 
   beforeEach(async () => {
     temp = await createTempDir('histforge-app-');
@@ -30,7 +31,7 @@ describe('AppController', () => {
     await source.commit({ 'README.md': 'hello\n', 'secret.txt': 'token\n' }, 'init');
     await source.commit({ 'README.md': 'hello world\n' }, 'second');
     const { service, recent } = createWorkspaceService(temp.path);
-    const git = new GitCli();
+    git = new GitCli();
     events = [];
     spawned = [];
     opened = [];
@@ -82,7 +83,11 @@ describe('AppController', () => {
 
   it('ワークスペースが無い状態では操作を NO_ACTIVE_WORKSPACE で拒否する', async () => {
     expect(controller.currentView()).toBeNull();
-    await expect(controller.readLog(10)).rejects.toMatchObject({ code: 'NO_ACTIVE_WORKSPACE' });
+    await expect(controller.readLog(10)).rejects.toMatchObject({
+      name: 'AppError',
+      code: 'NO_ACTIVE_WORKSPACE',
+      message: 'ワークスペースを開いていません',
+    });
     expect(() => controller.replay()).toThrow(AppError);
   });
 
@@ -118,7 +123,7 @@ describe('AppController', () => {
     const interrupted = controller.runDryRun(session.recipe, 1);
     expect(lastEvent('dryRunProgress')).toEqual({ requestId: 1, progress: { phase: 'preparing' } });
     controller.cancelDryRun(1);
-    await expect(interrupted).rejects.toMatchObject({ code: 'DRY_RUN_CANCELLED' });
+    await expect(interrupted).rejects.toMatchObject({ code: 'DRY_RUN_CANCELLED', message: 'ドライランを停止しました' });
     const retry = controller.runDryRun(session.recipe, 2);
     controller.cancelDryRun(1);
     await expect(retry).resolves.toMatchObject({ totals: { commits: 2 } });
@@ -146,6 +151,7 @@ describe('AppController', () => {
     };
     await expect(controller.saveVerification(broken)).rejects.toMatchObject({
       code: 'INVALID_VERIFICATION',
+      message: '検証設定にエラーがあります',
       details: [expect.objectContaining({ code: 'EMPTY_TASK_NAME' })],
     });
     const fixed = { ...broken, tasks: [{ ...broken.tasks[0], name: 'build' }] } as VerificationConfig;
@@ -169,6 +175,7 @@ describe('AppController', () => {
       controller.saveVerification(controller.currentView()?.session.verification as VerificationConfig),
     ).rejects.toMatchObject({
       code: 'NOT_EDITABLE',
+      message: '状態 COMPLETED では検証設定を変更できません',
     });
     await controller.closeWorkspace();
     expect(await controller.listRecent()).toMatchObject([{ path: view.paths.root, state: 'COMPLETED' }]);
@@ -181,7 +188,10 @@ describe('AppController', () => {
       replay: null,
       result: null,
     });
-    await expect(controller.openWorkspace(view.paths.root, true)).rejects.toMatchObject({ code: 'NOT_EDITABLE' });
+    await expect(controller.openWorkspace(view.paths.root, true)).rejects.toMatchObject({
+      code: 'NOT_EDITABLE',
+      message: '完了済みのワークスペースを選んでください',
+    });
   });
 
   it('閉じる・開き直すと同じセッションを表示し、閉じたことを通知する', async () => {
@@ -206,6 +216,14 @@ describe('AppController', () => {
     expect(spawned).toEqual([{ command: 'code', args: ['-n', view.paths.root], cwd: view.paths.root }]);
   });
 
+  it('Git の実行ファイルは設定値を使い、未設定に戻すと git に戻る', async () => {
+    const tools = { editorCommand: null, terminalCommand: null };
+    await controller.saveExternalTools({ ...tools, gitExecutable: 'custom-git' });
+    expect(git.executable).toBe('custom-git');
+    await controller.saveExternalTools(tools);
+    expect(git.executable).toBe('git');
+  });
+
   it('表示設定を保存して読み直せる', async () => {
     const preferences = await controller.uiPreferences();
     const saved = await controller.saveUiPreferences({ ...preferences, compareMode: 'independent' });
@@ -225,11 +243,24 @@ describe('AppController', () => {
       mode: 'all_commits',
       tasks: [inRepoTask('hang', `${NODE} -e "setTimeout(() => {}, 60000)"`)],
     });
+    const history = controller.history();
+    const graph = await history.open({ source: 'plan', mode: 'aligned' });
+    const rows = { viewId: graph.viewId, side: 'left' as const, start: 0, count: 10 };
     await controller.startReplay({ kind: 'start' });
     expect(['REPLAYING', 'VERIFYING']).toContain(controller.currentView()?.session.state);
+    expect(await history.rows(rows)).toHaveLength(2);
+    await expect(controller.closeWorkspace()).rejects.toMatchObject({
+      code: 'BUSY',
+      message: '処理の実行中はワークスペースを閉じられません。一時停止してから閉じてください',
+    });
+    expect(controller.currentView()?.paths.root).toBe(view.paths.root);
     await controller.runReplay({ kind: 'abort' });
     expect(controller.currentView()?.session.state).toBe('ABORTED');
     await expect(controller.startReplay({ kind: 'start' })).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    expect(await history.rows(rows)).toHaveLength(2);
+    await controller.runReplay({ kind: 'reset' });
+    expect(controller.currentView()?.session.state).toBe('PLANNING');
+    await expect(history.rows(rows)).rejects.toMatchObject({ code: 'NOT_FOUND' });
   }, 60_000);
 
   it('取り込みは開始で戻り、取り込み中のワークスペースを示す', async () => {
@@ -246,7 +277,11 @@ describe('AppController', () => {
 
   it('取り込み中は二重に作成できず、中断できる', async () => {
     const pending = create();
-    await expect(create()).rejects.toMatchObject({ code: 'BUSY' });
+    await expect(create()).rejects.toMatchObject({ code: 'BUSY', message: '取り込みを実行中です' });
+    await expect(controller.openWorkspace(temp.path)).rejects.toMatchObject({
+      code: 'BUSY',
+      message: '取り込みを実行中です',
+    });
     controller.cancelImport();
     const result = await pending.then(
       () => 'done',

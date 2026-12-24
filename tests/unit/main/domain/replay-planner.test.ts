@@ -245,7 +245,10 @@ describe('リプレイ計画: 置換のヒットと警告', () => {
     const a = r.commit({ files: { [fileA]: 'acme acme' } });
     const b = r.commit({ files: { [fileA]: 'acme acme', [fileB]: 'acme' }, parents: [a] });
     const result = await plan(r, [a, b], { replaceRules: [rule('c', 'acme', 'nova', { fileContent: true })] });
-    for (const [sha, path] of [[a, fileA], [b, fileB]] as const) {
+    for (const [sha, path] of [
+      [a, fileA],
+      [b, fileB],
+    ] as const) {
       expect(result.byOrig.get(sha)).toMatchObject({
         replacementRuleNumbers: [1],
         changedFiles: [{ path, kinds: ['content'], replacement: { oldPath: path, path, contentRuleNumbers: [1] } }],

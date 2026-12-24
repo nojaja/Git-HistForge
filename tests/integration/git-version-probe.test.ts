@@ -45,7 +45,25 @@ describe('git バージョン検出（実 git CLI）', () => {
       gitExecutable: process.execPath,
       args: ['-e', 'process.stderr.write("bad"); process.exit(3)'],
     });
-    expect(result).toMatchObject({ kind: 'failed', message: expect.stringContaining('3') });
-    expect(result).toMatchObject({ message: expect.stringContaining('bad') });
+    expect(result).toEqual({ kind: 'failed', message: 'exit code 3: bad' });
+  });
+
+  it('stderr の前後の空白は除き、空なら終了コードだけを示す', async () => {
+    const padded = await probeGitVersion({
+      gitExecutable: process.execPath,
+      args: ['-e', 'process.stderr.write("  bad\\n"); process.exit(4)'],
+    });
+    expect(padded).toEqual({ kind: 'failed', message: 'exit code 4: bad' });
+    const silent = await probeGitVersion({ gitExecutable: process.execPath, args: ['-e', 'process.exit(5)'] });
+    expect(silent).toEqual({ kind: 'failed', message: 'exit code 5' });
+  });
+
+  it('制限時間内に終わらなければ failed（制限時間を示す）', async () => {
+    const result = await probeGitVersion({
+      gitExecutable: process.execPath,
+      args: ['-e', 'setTimeout(() => {}, 10000)'],
+      timeoutMs: 300,
+    });
+    expect(result).toEqual({ kind: 'failed', message: 'git --version が 300ms 以内に終了しませんでした' });
   });
 });

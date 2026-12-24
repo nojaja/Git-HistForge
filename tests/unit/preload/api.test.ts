@@ -34,7 +34,7 @@ describe('createHistforgeApi', () => {
     const api = createHistforgeApi(invoke, createEventSource());
 
     const invokeAny = api.invoke as (channel: string) => Promise<unknown>;
-    await expect(invokeAny('fs:readFile')).rejects.toThrow('許可されていないチャネル');
+    await expect(invokeAny('fs:readFile')).rejects.toThrow('許可されていないチャネルです: fs:readFile');
     expect(invoke).not.toHaveBeenCalled();
   });
 
@@ -54,6 +54,19 @@ describe('createHistforgeApi', () => {
 
     expect(onLog).toHaveBeenCalledTimes(1);
     expect(onSession).toHaveBeenCalledWith(null);
+  });
+
+  it.each<[string, unknown]>([
+    ['null', null],
+    ['名前のないオブジェクト', { payload: [] }],
+    ['別の名前の通知', { name: 'session', payload: [] }],
+    ['名前が一致する関数', Object.defineProperty(() => undefined, 'name', { value: 'log' })],
+  ])('通知でない値（%s）は購読者へ渡さない', (_name, message) => {
+    const events = createEventSource();
+    const onLog = vi.fn();
+    createHistforgeApi(vi.fn(), events).on('log', onLog);
+    events.send(message);
+    expect(onLog).not.toHaveBeenCalled();
   });
 
   it('公開する API は凍結されており改変できない', () => {

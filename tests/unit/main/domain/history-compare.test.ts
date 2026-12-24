@@ -200,6 +200,48 @@ describe('tree-changes', () => {
       ['D', 'gone.txt'],
       ['T', 'mode.sh'],
     ]);
+    const edited = parseTreeList(`100644 blob ${BLOB_B}\tsame.txt`);
+    expect(compareTreeLists(parseTreeList(`100644 blob ${BLOB_A}\tsame.txt`), edited)).toMatchObject([
+      { status: 'M', path: 'same.txt', oldBlob: BLOB_A, newBlob: BLOB_B },
+    ]);
+  });
+
+  it('ls-tree の行は先頭のタブも名前の区切りとし、欠けた項目は空にする', () => {
+    expect([...parseTreeList(['\tonly-name', 'mode\tshort', 'no-tab', ''].join('\0'))]).toEqual([
+      ['only-name', { mode: '', blob: '' }],
+      ['short', { mode: 'mode', blob: '' }],
+    ]);
+  });
+
+  it('raw 出力の複写（: で始まるパス）・欠けた項目・末尾が 0 の blob・ヘッダー以外の行を読む', () => {
+    const raw = [
+      'noise',
+      `:100644 100644 abc000 000abc C100`,
+      'src.txt',
+      ':copy.txt',
+      ':100644 100644 abc',
+      'short.txt',
+    ].join('\0');
+    expect(parseRawDiff(raw)).toEqual([
+      {
+        status: 'C',
+        path: ':copy.txt',
+        oldPath: 'src.txt',
+        oldBlob: 'abc000',
+        newBlob: '000abc',
+        added: null,
+        deleted: null,
+      },
+      { status: '', path: 'short.txt', oldPath: null, oldBlob: 'abc', newBlob: '', added: null, deleted: null },
+    ]);
+  });
+
+  it('numstat の複数桁の行数・改行を含むパスを読み、形式の違う行は読み飛ばす', () => {
+    const numstat = ['12\t345\tmulti\nline.txt', 'x1\t2\tbad.txt', '7\t-\tbin', ''].join('\0');
+    expect([...parseNumstat(numstat)]).toEqual([
+      ['multi\nline.txt', { added: 12, deleted: 345 }],
+      ['bin', { added: 7, deleted: null }],
+    ]);
   });
 
   it.each<[string, { regex: boolean; caseSensitive: boolean }, string | null, string[], boolean]>([
@@ -209,6 +251,13 @@ describe('tree-changes', () => {
     ['a.c', { regex: true, caseSensitive: false }, null, ['abc'], true],
     ['abcd12', { regex: false, caseSensitive: false }, 'abcd1234', [], true],
     ['', { regex: false, caseSensitive: false }, 'abcd', ['x'], false],
+    [' ABCD12 ', { regex: false, caseSensitive: true }, 'abcd1234', [], true],
+    ['abc', { regex: false, caseSensitive: false }, 'abc123', [], false],
+    ['zabcd', { regex: false, caseSensitive: false }, 'zabcd123', [], false],
+    ['abcdz', { regex: false, caseSensitive: false }, 'abcdz123', [], false],
+    ['a.c', { regex: false, caseSensitive: false }, null, ['a.c'], true],
+    ['a.b.c', { regex: false, caseSensitive: false }, null, ['a.bxc'], false],
+    ['^.$', { regex: true, caseSensitive: true }, null, ['😀'], true],
   ])('検索 %j %j', (query, options, commitSha, texts, expected) => {
     expect(createCommitMatcher(query, options)({ sha: commitSha, texts })).toBe(expected);
   });

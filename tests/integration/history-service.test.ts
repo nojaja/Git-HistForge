@@ -85,8 +85,9 @@ describe('HistoryService（docs/specs/gui-views.md 2.5）', () => {
     expect((await history.commitDetail(info.viewId, 'right', 3))?.removedFiles).toMatchObject([
       { path: SECRET, status: 'D', recipeDeletion: true, oldBlob: expect.any(String), newBlob: null },
     ]);
-    expect((await history.commitDetail(info.viewId, 'left', 3))?.files.find((file) => file.path === SECRET)?.recipeDeletion)
-      .toBe(true);
+    expect(
+      (await history.commitDetail(info.viewId, 'left', 3))?.files.find((file) => file.path === SECRET)?.recipeDeletion,
+    ).toBe(true);
     expect(left.map((row) => row.counterpart)).toEqual([1, 1, 3, 3, 4]);
     expect(right.map((row) => row.counterpart)).toEqual([null, 1, null, 3, 4]);
     expect(right[3]?.badges).toContain('deletions');
@@ -111,10 +112,18 @@ describe('HistoryService（docs/specs/gui-views.md 2.5）', () => {
     expect(info.right.commitCount).toBe(2);
     const rows = await allRows(info, 'right');
     const result = rows.find((row) => row.origSha === child);
-    expect(result).toMatchObject({ subject: '予測メッセージ', authorName: 'Edited Author', badges: expect.arrayContaining(['squash', 'edited']) });
+    expect(result).toMatchObject({
+      subject: '予測メッセージ',
+      authorName: 'Edited Author',
+      badges: expect.arrayContaining(['squash', 'edited']),
+    });
     expect(rows.find((row) => row.origSha === root)).toMatchObject({ sha: null, placeholder: 'squashed' });
     const detail = await history.commitDetail(info.viewId, 'right', result?.index ?? -1);
-    expect(detail).toMatchObject({ parents: [], message: '予測メッセージ', files: [expect.objectContaining({ path: 'app.txt', status: 'A', added: 1, deleted: 0 })] });
+    expect(detail).toMatchObject({
+      parents: [],
+      message: '予測メッセージ',
+      files: [expect.objectContaining({ path: 'app.txt', status: 'A', added: 1, deleted: 0 })],
+    });
   });
 
   it('レシピにエラーがあれば予測せず、右側は未処理の空欄とする', async () => {
@@ -143,7 +152,10 @@ describe('HistoryService（docs/specs/gui-views.md 2.5）', () => {
     const detail = await history.commitDetail(info.viewId, 'right', row?.index ?? -1);
     const replacement = detail?.files.find((entry) => entry.path === 'clean.txt')?.replacement;
     expect(replacement).toMatchObject({
-      oldPath: 'app.txt', path: 'clean.txt', pathRuleNumbers: [3], contentRuleNumbers: [2, 4],
+      oldPath: 'app.txt',
+      path: 'clean.txt',
+      pathRuleNumbers: [3],
+      contentRuleNumbers: [2, 4],
     });
     expect(detail?.files.find((entry) => entry.path === 'bin.dat')?.replacement).toBeUndefined();
     const request = {
@@ -153,10 +165,15 @@ describe('HistoryService（docs/specs/gui-views.md 2.5）', () => {
     } as const;
     const content = await history.fileContent(request);
     expect(content).toEqual({
-      kind: 'text', before: { text: 'v3\n', encoding: 'utf8' }, after: { text: 'redacted\n', encoding: 'utf8' },
+      kind: 'text',
+      before: { text: 'v3\n', encoding: 'utf8' },
+      after: { text: 'redacted\n', encoding: 'utf8' },
     });
-    await expect(history.fileContent({ ...request, rule: { target: 'fileContent', number: 4 } })).resolves.toMatchObject({
-      before: { text: 'masked\n' }, after: { text: 'redacted\n' },
+    await expect(
+      history.fileContent({ ...request, rule: { target: 'fileContent', number: 4 } }),
+    ).resolves.toMatchObject({
+      before: { text: 'masked\n' },
+      after: { text: 'redacted\n' },
     });
     await expect(history.fileContent({ ...request, rule: { target: 'filePath', number: 3 } })).resolves.toMatchObject({
       paths: { before: 'app.txt', after: 'clean.txt' },
@@ -174,12 +191,33 @@ describe('HistoryService（docs/specs/gui-views.md 2.5）', () => {
     const info = await history.open({ source: 'plan', mode: 'aligned', recipe });
     const row = (await allRows(info, 'right')).find((item) => item.origSha === c[1]);
     expect(row).toMatchObject({ placeholder: 'dropped', badges: ['replacement', 'deletions', 'dropped'] });
-    expect(await history.search({
-      viewId: info.viewId, side: 'right', query: '文字列置換', regex: false, caseSensitive: false,
-    })).toEqual([row?.index]);
+    expect(
+      await history.search({
+        viewId: info.viewId,
+        side: 'right',
+        query: '文字列置換',
+        regex: false,
+        caseSensitive: false,
+      }),
+    ).toEqual([row?.index]);
     expect(await history.correspondence(info.viewId, row?.index ?? -1)).toMatchObject({
       replacements: [{ oldPath: 'app.txt', path: 'app.txt' }],
     });
+  });
+
+  it('予測の対応比較は、ルールの影響を受けたファイルを変更種別ごとの状態で返す', async () => {
+    const recipe = {
+      ...fixture.workspace.store.current.recipe,
+      replaceRules: [replaceRule('v3', 'v9', 'fileContent'), replaceRule('bin.dat', 'bin.raw', 'filePath')],
+    };
+    const info = await history.open({ source: 'plan', mode: 'aligned', recipe });
+    const row = (await allRows(info, 'right')).find((item) => item.origSha === c[3]);
+    const correspondence = await history.correspondence(info.viewId, row?.index ?? -1);
+    expect(correspondence).toMatchObject({ origSha: c[3], newSha: row?.sha, predicted: true, metadata: [] });
+    expect(correspondence?.files).toEqual([
+      { status: 'M', path: 'app.txt', oldPath: null, oldBlob: null, newBlob: null, added: null, deleted: null },
+      { status: 'R', path: 'bin.dat', oldPath: null, oldBlob: null, newBlob: null, added: null, deleted: null },
+    ]);
   });
 
   it('リプレイ前は未処理、完了後は予測グラフと同じ形になる', async () => {
@@ -276,6 +314,20 @@ describe('HistoryService（docs/specs/gui-views.md 2.5）', () => {
     await expect(
       history.diffBySha(source(c[0] as string), { side: 'output', sha: c[1] as string }, null),
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('行の範囲は先頭と件数で切り出し、開いたビューは新しい 8 件だけを残す', async () => {
+    const first = await history.open({ source: 'plan', mode: 'aligned' });
+    const rows = (start: number, count: number, viewId = first.viewId) =>
+      history.rows({ viewId, side: 'left', start, count });
+    expect((await rows(1, 1)).map((row) => row.index)).toEqual([1]);
+    expect((await rows(-3, 2)).map((row) => row.index)).toEqual([0, 1]);
+    const later = [];
+    for (let n = 0; n < 7; n++) later.push(await history.open({ source: 'plan', mode: 'aligned' }));
+    expect(await rows(0, 1)).toHaveLength(1);
+    later.push(await history.open({ source: 'plan', mode: 'aligned' }));
+    await expect(rows(0, 1)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    for (const view of later) expect(await rows(0, 1, view.viewId)).toHaveLength(1);
   });
 
   it('古いビュー ID は NOT_FOUND', async () => {

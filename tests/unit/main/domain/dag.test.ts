@@ -61,6 +61,33 @@ describe('DAG トポロジカル順（docs/domain.md 2.1）', () => {
 
   it('存在しない先端を指定すると DagError', () => {
     expect(() => topologicalSort(commits, ['nope'])).toThrow(DagError);
+    expect(() => topologicalSort(commits, ['nope'])).toThrow(
+      expect.objectContaining({ name: 'DagError', code: 'UNKNOWN_TIP', message: '先端コミット nope が見つかりません' }),
+    );
+  });
+
+  it('親子関係が循環していると DagError（CYCLE）', () => {
+    const cyclic = buildDag([
+      ['x', ['y'], 1],
+      ['y', ['x'], 2],
+    ]);
+    expect(() => topologicalSort(cyclic, ['x'])).toThrow(
+      expect.objectContaining({ code: 'CYCLE', message: 'コミットの親子関係が循環しています' }),
+    );
+  });
+
+  it.each([[['c', 'a', 'b']], [['b', 'c', 'a']]])('同じ日時の根は登録順 %j によらず SHA 昇順', (order) => {
+    const roots = buildDag(order.map((sha) => [sha, [], 5] as const));
+    expect(topologicalSort(roots, order)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('子の一覧は対象外の親を含めず、同じ親が重なっても子を1度だけ数える', () => {
+    const dag = buildDag([
+      ['root', [], 1],
+      ['merge', ['root', 'root', 'outside'], 2],
+    ]);
+    const children = buildChildrenIndex(dag, new Set(['root', 'merge']));
+    expect([...children]).toEqual([['root', ['merge']]]);
   });
 
   it('対象 DAG 内の子コミット一覧を作る', () => {

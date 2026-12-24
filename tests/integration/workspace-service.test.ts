@@ -93,7 +93,7 @@ describe('WorkspaceService（docs/specs/workspace-and-session.md 第4節）', ()
 
   it('git が利用できない場合は作成しない', async () => {
     fixture = createWorkspaceService(temp.path, { status: 'not_found', required: { major: 2, minor: 38, patch: 0 } });
-    expect((await createError()).code).toBe('GIT_UNAVAILABLE');
+    expect(await createError()).toMatchObject({ code: 'GIT_UNAVAILABLE', message: 'git を利用できません' });
     await expect(stat(join(temp.path, WORKSPACE))).rejects.toThrow();
   });
 
@@ -101,13 +101,16 @@ describe('WorkspaceService（docs/specs/workspace-and-session.md 第4節）', ()
     const root = join(temp.path, WORKSPACE);
     await mkdir(root);
     await writeFile(join(root, 'keep.txt'), 'keep');
-    expect((await createError()).code).toBe('WORKSPACE_NOT_EMPTY');
+    expect(await createError()).toMatchObject({
+      code: 'WORKSPACE_NOT_EMPTY',
+      message: `指定したフォルダは空ではありません: ${root}`,
+    });
     expect(await readdir(root)).toEqual(['keep.txt']);
   });
 
   it('取り込みに失敗したら標準エラー出力を含めて FAILED とし、不完全なワークスペースを破棄できる', async () => {
     const error = await createError({ sourceUri: join(temp.path, 'missing-repo') });
-    expect(error.code).toBe('CLONE_FAILED');
+    expect(error).toMatchObject({ code: 'CLONE_FAILED', message: 'リポジトリを取り込めませんでした' });
     expect(error.stderr).not.toBe('');
     expect(error.workspaceDir).toBe(join(temp.path, WORKSPACE));
     const session = JSON.parse(await readFile(join(temp.path, WORKSPACE, SESSION_JSON), 'utf8')) as SessionFile;
@@ -124,9 +127,21 @@ describe('WorkspaceService（docs/specs/workspace-and-session.md 第4節）', ()
     expect(reopened.store.current.lastError).toMatchObject({ code: 'CANCELLED', stage: 'initializing' });
   });
 
-  it('作成済みのワークスペース（PLANNING）は破棄できない', async () => {
+  it.each([
+    { state: 'PLANNING', stage: null },
+    { state: 'PLANNING', stage: 'initializing' },
+    { state: 'FAILED', stage: 'finalizing' },
+  ] as const)('$state（$stage）のワークスペースは破棄できない', async ({ state, stage }) => {
     const opened = await create();
-    await expect(fixture.service.discard(opened.layout.root)).rejects.toMatchObject({ code: 'DISCARD_NOT_ALLOWED' });
+    const file = join(opened.layout.root, SESSION_JSON);
+    const session = JSON.parse(await readFile(file, 'utf8')) as SessionFile;
+    const lastError = stage && { code: 'X', message: 'x', stage, at: '2026-01-01T00:00:00.000Z' };
+    await writeFile(file, JSON.stringify({ ...session, state, lastError }));
+    await expect(fixture.service.discard(opened.layout.root)).rejects.toMatchObject({
+      code: 'DISCARD_NOT_ALLOWED',
+      message: '初期化失敗または完了済みのワークスペースだけを破棄・削除できます',
+    });
+    await expect(stat(file)).resolves.toBeDefined();
   });
 
   it('完了済みのワークスペース（COMPLETED）は削除できる', async () => {
@@ -134,8 +149,10 @@ describe('WorkspaceService（docs/specs/workspace-and-session.md 第4節）', ()
     const file = join(opened.layout.root, SESSION_JSON);
     const session = JSON.parse(await readFile(file, 'utf8')) as SessionFile;
     await writeFile(file, JSON.stringify({ ...session, state: 'COMPLETED' }));
+    expect((await fixture.recent.list()).map((entry) => entry.path)).toEqual([opened.layout.root]);
     await fixture.service.discard(opened.layout.root);
     await expect(stat(opened.layout.root)).rejects.toThrow();
+    expect(await fixture.recent.list()).toEqual([]);
   });
 
   describe('再開（docs/specs/workspace-and-session.md 3.4）', () => {
@@ -162,6 +179,16 @@ describe('WorkspaceService（docs/specs/workspace-and-session.md 第4節）', ()
       await forceState(created.layout.root, crashed);
       const reopened = await fixture.service.open(created.layout.root);
       expect(reopened.store.current.state).toBe(expected);
+      expect(reopened.store.current.lastError).toEqual(
+        expected === 'FAILED'
+          ? {
+              code: 'INTERRUPTED',
+              message: '処理中にアプリが終了しました',
+              stage: crashed.toLowerCase(),
+              at: expect.any(String),
+            }
+          : null,
+      );
       const { records } = await readJsonl<ExecutionLogRecord>(created.layout.executionLog);
       expect(records.at(-1)).toMatchObject({ kind: 'state', from: crashed, to: expected });
     });
@@ -169,13 +196,19 @@ describe('WorkspaceService（docs/specs/workspace-and-session.md 第4節）', ()
     it('破損した session.json はエラーとして通知する', async () => {
       const created = await create();
       await writeFile(created.layout.sessionFile, '{ broken');
-      await expect(fixture.service.open(created.layout.root)).rejects.toMatchObject({ code: 'SESSION_CORRUPT' });
+      await expect(fixture.service.open(created.layout.root)).rejects.toMatchObject({
+        code: 'SESSION_CORRUPT',
+        message: expect.stringMatching(/^session\.json を読み込めません: .+/),
+      });
       await writeFile(created.layout.sessionFile, JSON.stringify({ schemaVersion: 1, state: 'UNKNOWN' }));
       await expect(fixture.service.open(created.layout.root)).rejects.toMatchObject({ code: 'SESSION_CORRUPT' });
     });
 
     it('session.json がないフォルダはワークスペースとして開けない', async () => {
-      await expect(fixture.service.open(temp.path)).rejects.toMatchObject({ code: 'SESSION_NOT_FOUND' });
+      await expect(fixture.service.open(temp.path)).rejects.toMatchObject({
+        code: 'SESSION_NOT_FOUND',
+        message: 'ワークスペースではありません（session.json がありません）',
+      });
     });
   });
 });

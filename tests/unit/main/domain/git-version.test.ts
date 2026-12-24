@@ -28,6 +28,16 @@ describe('parseGitVersion', () => {
       expected: { major: 2, minor: 38, patch: 0 },
     },
     {
+      label: '複数桁の各番号を読む',
+      input: 'git version 10.123.45',
+      expected: { major: 10, minor: 123, patch: 45 },
+    },
+    {
+      label: '先頭が git version でなければ解析しない',
+      input: 'my git version 2.45.2',
+      expected: null,
+    },
+    {
       label: '前後の空白・改行を許容する',
       input: '  git version 2.45.2\r\n',
       expected: { major: 2, minor: 45, patch: 2 },

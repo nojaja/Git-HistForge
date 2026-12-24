@@ -1,6 +1,8 @@
 import type { CommitMapRecord } from '@shared/types';
 import { afterEach, describe, expect, it } from 'vitest';
+import { readFile, readdir } from 'node:fs/promises';
 import { readJsonl } from '../../src/main/infra/jsonl-file';
+import { resetReplayOutput } from '../../src/main/services/replay-reset';
 import { createReplayFixture, failIfContains, inRepoTask, type ReplayFixture } from '../helpers/replay-fixture';
 
 const APP = 'app.txt';
@@ -8,6 +10,8 @@ const OTHER = 'other.txt';
 const BAD = 'BAD';
 const ALL_COMMITS = 'all_commits' as const;
 const FIXED = 'line1\nfixed\nline3\n';
+const FOR_EACH_REF = 'for-each-ref';
+const CANDIDATE = 'b.txt.histforge-conflict-1';
 
 /** 確定記録を読む。 */
 async function records(fixture: ReplayFixture): Promise<CommitMapRecord[]> {
@@ -41,6 +45,7 @@ describe('手動介入（docs/specs/replay-and-intervention.md 第3節）', () =
     expect(session.replay?.pause).toMatchObject({ reason: 'verify_failed', taskId: 'check', exitCode: 1 });
     expect(session.replay?.current).toMatchObject({ origSha: c[1], replayIndex: 2, verifyAttempt: 1 });
     expect(await fixture.out(['rev-parse', 'HEAD'])).toBe(c[1]);
+    await expect(fixture.service.resolveConflict()).rejects.toMatchObject({ code: 'INVALID_STATE' });
 
     await fixture.writeOutput(APP, FIXED);
     expect(await fixture.service.worktreeChanges()).toEqual([{ status: ' M', path: APP }]);
@@ -122,6 +127,19 @@ describe('手動介入（docs/specs/replay-and-intervention.md 第3節）', () =
     expect((await records(fixture)).map((record) => record.origSha)).toEqual(c);
   }, 60_000);
 
+  it('PLANNING へ戻せない状態でのリセットは、出力リポジトリと確定記録を元に戻して失敗する', async () => {
+    await startFailing();
+    const { layout, store } = fixture.workspace;
+    const refs = await fixture.out([FOR_EACH_REF]);
+    const map = await readFile(layout.commitMap, 'utf8');
+    await expect(resetReplayOutput(fixture.git, fixture.workspace)).rejects.toThrow(/PLANNING/);
+    expect(store.current.state).toBe('PAUSED_VERIFY_FAILED');
+    expect(await fixture.out([FOR_EACH_REF])).toBe(refs);
+    expect(await fixture.out(['rev-parse', 'HEAD'])).toBe(c[1]);
+    expect(await readFile(layout.commitMap, 'utf8')).toBe(map);
+    expect((await readdir(layout.root)).filter((name) => name.startsWith('.histforge-reset-'))).toEqual([]);
+  }, 60_000);
+
   it('中止してリセットすると出力リポジトリと確定記録を作り直して PLANNING へ戻る', async () => {
     await startFailing();
     await expect(fixture.service.resetToPlanning()).rejects.toMatchObject({ code: 'INVALID_STATE' });
@@ -130,7 +148,7 @@ describe('手動介入（docs/specs/replay-and-intervention.md 第3節）', () =
     await fixture.service.resetToPlanning();
     expect(fixture.workspace.store.current).toMatchObject({ state: 'PLANNING', replay: null });
     expect(await records(fixture)).toEqual([]);
-    expect(await fixture.out(['for-each-ref'])).toBe('');
+    expect(await fixture.out([FOR_EACH_REF])).toBe('');
     expect(await fixture.out(['config', 'core.autocrlf'])).toBe('false');
   }, 60_000);
 });
@@ -165,11 +183,16 @@ describe('パス衝突（docs/specs/replay-and-intervention.md 第2節）', () =
       files: ['b.txt'],
       collisions: [{ path: 'b.txt', sources: ['a.txt', 'b.txt'] }],
     });
+    expect(fixture.workspace.store.current.replay?.current).toMatchObject({ replayIndex: 1, newSha: null });
+    const { readFile } = await import('node:fs/promises');
+    const outputFile = (name: string) => readFile(`${fixture.workspace.layout.outputRepo}/${name}`, 'utf8');
+    expect([await outputFile('b.txt'), await outputFile(CANDIDATE)]).toEqual(['A\n', 'B\n']);
+    await expect(fixture.service.skipVerification()).rejects.toMatchObject({ code: 'INVALID_STATE' });
     await expect(fixture.service.resolveConflict({ force: true })).rejects.toMatchObject({
       code: 'CONFLICT_UNRESOLVED',
-      details: ['b.txt.histforge-conflict-1'],
+      details: [CANDIDATE],
     });
-    await fixture.out(['rm', '-q', '--cached', '--ignore-unmatch', 'b.txt.histforge-conflict-1']);
+    await fixture.out(['rm', '-q', '--cached', '--ignore-unmatch', CANDIDATE]);
     await fixture.writeOutput('b.txt', 'A+B\n');
     const { rm } = await import('node:fs/promises');
     await rm(`${fixture.workspace.layout.outputRepo}/b.txt.histforge-conflict-1`);

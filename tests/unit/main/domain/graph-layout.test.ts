@@ -82,11 +82,14 @@ describe('履歴グラフのレーン割り当て（docs/domain.md 6.2）', () =
   });
 
   it('パレットの色がすべて使用中なら番号を巡回する', () => {
-    const layout = layoutGraph(rows(['a', ['z']], ['b', ['z']], ['c', ['z']], ['z', []]), { paletteSize: 2 });
+    const layout = layoutGraph(rows(['a', ['z']], ['b', ['z']], ['c', ['z']], ['d', ['z']], ['z', []]), {
+      paletteSize: 2,
+    });
     expect(lanesOf(layout)).toEqual([
       [0, 0],
       [1, 1],
       [2, 0],
+      [3, 1],
       [0, 0],
     ]);
   });
@@ -115,8 +118,12 @@ describe('履歴グラフのレーン割り当て（docs/domain.md 6.2）', () =
   });
 
   it('参照付きのコミットを区別する', () => {
-    const layout = layoutGraph([{ sha: 'tip', parents: [], hasRefs: true }]);
+    const layout = layoutGraph([
+      { sha: 'tip', parents: ['base'], hasRefs: true },
+      { sha: 'base', parents: [] },
+    ]);
     expect(layout.rows[0]).toMatchObject({ hasRefs: true, isMerge: false });
+    expect(layout.rows[1]).toMatchObject({ hasRefs: false, isMerge: false });
   });
 
   it('同じ入力には常に同じ結果を返す（決定論的）', () => {

@@ -18,6 +18,21 @@ function deferred<T = void>() {
 /** 保留中の処理を進める。 */
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+/**
+ * Promise が短時間で決着したかを返す。順番が解放されないと永久に待つため、テストを時間切れにせず失敗させる。
+ * @param promise 対象
+ * @returns 決着の状態
+ */
+function settle(promise: Promise<unknown>): Promise<'resolved' | 'rejected' | 'pending'> {
+  return Promise.race([
+    promise.then(
+      () => 'resolved' as const,
+      () => 'rejected' as const,
+    ),
+    new Promise<'pending'>((resolve) => setTimeout(() => resolve('pending'), 100)),
+  ]);
+}
+
 describe('OperationQueue', () => {
   it('短い操作は前の操作の完了を待って順に実行する', async () => {
     const queue = new OperationQueue();
@@ -34,7 +49,7 @@ describe('OperationQueue', () => {
     await flush();
     expect(order).toEqual(['a:start']);
     first.resolve();
-    await Promise.all([a, b]);
+    expect(await settle(Promise.all([a, b]))).toBe('resolved');
     expect(order).toEqual(['a:start', 'a:end', 'b']);
   });
 
@@ -54,9 +69,10 @@ describe('OperationQueue', () => {
     expect(shortRan).toBe(false);
 
     signal.resolve();
-    await long.started;
-    await short;
+    expect(await settle(long.started)).toBe('resolved');
+    expect(await settle(short)).toBe('resolved');
     expect(shortRan).toBe(true);
+    expect(await settle(long.done)).toBe('pending');
     finish.resolve();
     await expect(long.done).resolves.toBeUndefined();
   });
@@ -72,9 +88,12 @@ describe('OperationQueue', () => {
   ])('開始前の$nameは started の拒否として伝え、順番を解放する', async ({ operation }) => {
     const queue = new OperationQueue();
     const failed = queue.launch(operation, () => new Promise<void>(() => undefined));
+    expect(await settle(failed.started)).toBe('rejected');
     await expect(failed.started).rejects.toThrow('NG');
     await expect(failed.done).rejects.toThrow('NG');
-    await expect(queue.run(async () => 'next')).resolves.toBe('next');
+    const next = queue.run(async () => 'next');
+    expect(await settle(next)).toBe('resolved');
+    await expect(next).resolves.toBe('next');
   });
 
   it('合図の後の失敗は started を変えず、done だけが拒否される', async () => {
@@ -86,6 +105,7 @@ describe('OperationQueue', () => {
       () => signal.promise,
     );
     signal.resolve();
+    expect(await settle(long.started)).toBe('resolved');
     await expect(long.started).resolves.toBeUndefined();
     finish.reject(new Error('後で失敗'));
     await expect(long.done).rejects.toThrow('後で失敗');

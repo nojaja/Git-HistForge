@@ -182,3 +182,61 @@ describe('文字列置換ルール（docs/domain.md 3.1.1）', () => {
     });
   });
 });
+
+describe('文字列置換ルールの詳細', () => {
+  it('検証エラーは利用者向けのメッセージを持つ', () => {
+    expect(validateReplaceRule(rule({ id: 'e', pattern: '', replacement: 'x' }))).toEqual([
+      { ruleId: 'e', code: 'EMPTY_PATTERN', message: '検索パターンが空です' },
+    ]);
+    const [invalid] = validateReplaceRule(rule({ id: 'r', pattern: '(', replacement: 'x', isRegex: true }));
+    expect(invalid?.message).toMatch(/^正規表現が不正です: SyntaxError: /);
+  });
+
+  it('正規表現は Unicode モードで検証し、Unicode モードで不正なエスケープを拒否する', () => {
+    expect(validateReplaceRule(rule({ pattern: '\\q', replacement: 'x', isRegex: true }))).toEqual([
+      expect.objectContaining({ code: 'INVALID_REGEX' }),
+    ]);
+  });
+
+  it('UTF-8 の本文には Unicode モードで適用し、絵文字を1文字として扱う', () => {
+    expect(applyToText('😀', [rule({ pattern: '^.$', replacement: 'x', isRegex: true })])).toBe('x');
+  });
+
+  it('有効なルールに検証エラーがあればコンパイル結果に含めない', () => {
+    const { compiled, errors } = compileReplaceRules([rule({ pattern: '(', replacement: 'x', isRegex: true })]);
+    expect(compiled).toEqual([]);
+    expect(errors).toHaveLength(1);
+  });
+
+  it('fileGlobFilter は本文置換以外の対象の選択には使わない', () => {
+    const { compiled } = compileReplaceRules([
+      rule({
+        id: 'p',
+        pattern: 'a',
+        replacement: 'b',
+        fileGlobFilter: 'src/**',
+        targets: { fileContent: false, filePath: true, commitMessage: false, authorCommitter: false },
+      }),
+    ]);
+    expect(rulesForTarget(compiled, 'filePath').map((c) => c.id)).toEqual(['p']);
+  });
+
+  it.each<[string, ReplaceRule, Buffer, boolean]>([
+    ['単純文字列', rule({ pattern: 'zzz', replacement: 'y' }), Buffer.from('abc'), false],
+    ['UTF-8 への正規表現', rule({ pattern: 'z+', replacement: 'y', isRegex: true }), Buffer.from('abc'), false],
+    ['非UTF-8 への正規表現', rule({ pattern: 'z+', replacement: 'y', isRegex: true }), Buffer.from([0x93, 0xfa]), true],
+  ])('%s がヒットしなければ入力のバイト列そのものを返す', (_title, target, input, nonUtf8Regex) => {
+    const { compiled } = compileReplaceRules([target]);
+    const result = applyReplaceRules(input, compiled);
+    expect(result.bytes).toBe(input);
+    expect(result.changed).toBe(false);
+    expect(result.nonUtf8Regex).toBe(nonUtf8Regex);
+  });
+
+  it('ヒットしても内容が変わらなければ変更なしとする', () => {
+    const { compiled } = compileReplaceRules([rule({ pattern: 'a', replacement: 'a', isRegex: true })]);
+    const result = applyReplaceRules(Buffer.from('abc'), compiled);
+    expect(result.hits).toEqual({ 'r-a': 1 });
+    expect(result.changed).toBe(false);
+  });
+});

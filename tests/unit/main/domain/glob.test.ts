@@ -14,6 +14,9 @@ function del(id: string, kind: DeleteRule['kind'], pattern: string, enabled = tr
 
 const SECRET_PSD = 'assets/raw/secret.psd';
 
+/** picomatch が解釈できない（長さの上限を超える）パターン。 */
+const TOO_LONG_GLOB = 'a'.repeat(70_000);
+
 describe('glob 照合（docs/domain.md 3.1.1）', () => {
   it.each([
     ['**/*.bin', 'a/b/c.bin', true],
@@ -74,6 +77,20 @@ describe('ファイル削除ルール（docs/specs/rewrite-rules-and-plan.md 2.3
     [del('b', 'path', 'dir\\file'), 'BACKSLASH'],
   ])('不正なルール %o はエラー', (invalid, code) => {
     expect(validateDeleteRule(invalid)).toEqual([expect.objectContaining({ ruleId: invalid.id, code })]);
+  });
+
+  it.each([
+    ['EMPTY', del('e', 'path', ''), 'パターンが空です'],
+    ['ABSOLUTE', del('a', 'path', '/root/file'), '先頭に / は付けず、リポジトリルートからの相対パスで指定してください'],
+    ['BACKSLASH', del('b', 'glob', 'dir\\*.md'), '区切り文字には / を使用してください（\\ は使用できません）'],
+    ['DOT_SEGMENT', del('d', 'path', 'a/../b'), '. や .. のパス要素は使用できません'],
+    ['INVALID_GLOB', del('g', 'glob', TOO_LONG_GLOB), 'glob パターンを解釈できません'],
+  ])('%s のルールはエラー種別と利用者向けのメッセージを返す', (code, invalid, message) => {
+    expect(validateDeleteRule(invalid)).toEqual([{ ruleId: invalid.id, code, message }]);
+  });
+
+  it('完全パスのルールは glob として解釈しない', () => {
+    expect(validateDeleteRule(del('p', 'path', TOO_LONG_GLOB))).toEqual([]);
   });
 
   it('正しいルールはエラーなし', () => {

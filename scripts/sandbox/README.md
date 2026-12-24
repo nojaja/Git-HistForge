@@ -42,7 +42,10 @@ npm run test:mutation -- --prepare-only            # 準備（tar・request.json
 | パート | 対象 | 型チェック |
 |---|---|---|
 | `main-domain` | `src/main/domain/` | `tsconfig.node.json` |
-| `main-infra` | `src/main/infra/` | `tsconfig.node.json` |
+| `main-infra-core` | `src/main/infra/` のうち、下の3パート以外 | `tsconfig.node.json` |
+| `main-infra-repo` | `src/main/infra/` のうち、出力・ミラーの作業ツリーや ref を書き換えるファイル | `tsconfig.node.json` |
+| `main-infra-process` | `src/main/infra/` のうち、子プロセスを起動・停止するファイル | `tsconfig.node.json` |
+| `main-infra-killer` | `src/main/infra/process-tree-killer.ts` | `tsconfig.node.json` |
 | `main-services` | `src/main/services/` | `tsconfig.node.json` |
 | `main-mcp` | `src/main/mcp/` | `tsconfig.node.json` |
 | `main-entry` | `src/main/*.ts`, `src/main/ipc/` | `tsconfig.node.json` |

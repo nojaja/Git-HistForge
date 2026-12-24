@@ -121,6 +121,15 @@ describe('runTask（検証タスクの実行）', () => {
     expect(output).toContainEqual(['stderr', 'e1\n']);
   });
 
+  it('断片をまたぐ行は、最後の改行までをまとめて通知し、残りを次の断片とつなぐ', async () => {
+    const script = `${NODE} -e "process.stdout.write('a\\nb'); setTimeout(() => process.stdout.write('c\\nd\\n'), 300)"`;
+    const { output } = await run(script);
+    expect(output).toEqual([
+      ['stdout', 'a\n'],
+      ['stdout', 'bc\nd\n'],
+    ]);
+  });
+
   it('改行で終わらない最後の出力も通知する', async () => {
     const { output } = await run(`${NODE} -e "process.stdout.write('tail')"`);
     expect(output).toEqual([['stdout', 'tail']]);

@@ -100,14 +100,17 @@ describe('編集元の更新（Pull）', () => {
 
   it('追加編集元を登録したリポジトリから更新し、統合計画を新しい計画として未出力に戻す', async () => {
     const { added, controller, source, view } = await setup();
+    const other = await createTestRepo();
+    cleanup.push(other.cleanup);
+    const c0 = await other.commit({ 'c.txt': 'C0' }, 'C0');
+    const otherSource = await controller.addIntegrationSource(other.path);
     const b0 = Object.values(source.heads)[0] as string;
     await controller.configureIntegration({
       mode: 'primary-tail',
       sourceId: source.id,
       base: view.session.source.refsSnapshot.heads['main'] as string,
       start: b0,
-      end: b0,
-      sourceBranch: '',
+      sourceBranch: 'main',
       branch: 'stitched',
     });
     const saved = controller.currentView()?.session.historyIntegration;
@@ -116,11 +119,27 @@ describe('編集元の更新（Pull）', () => {
     const result = await controller.pullSource({ kind: 'additional', id: source.id });
 
     expect(result).toMatchObject({ changed: true, updated: ['main'], deselected: [] });
-    const registered = controller.currentView()?.session.additionalSources?.find(({ id }) => id === source.id);
-    expect(registered?.heads).toEqual({ main: b1 });
+    expect(controller.currentView()?.session.additionalSources?.map(({ id, heads }) => [id, heads])).toEqual([
+      [source.id, { main: b1 }],
+      [otherSource.id, { main: c0 }],
+    ]);
     const replanned = controller.currentView()?.session.historyIntegration;
-    expect(replanned).toMatchObject({ tip: b0, published: false, request: saved?.request });
+    expect(replanned).toMatchObject({ tip: b1, published: false, request: saved?.request });
     expect(replanned?.id).not.toBe(saved?.id);
+    expect(await controller.pullSource({ kind: 'additional', id: source.id })).toMatchObject({ changed: false });
+    expect(controller.currentView()?.session.historyIntegration).toEqual(replanned);
+  }, 60_000);
+
+  it('ブランチの削除だけ・タグの追加だけでも更新として取り込み、既定ブランチが消えたら未設定にする', async () => {
+    const { primary, controller } = await setup();
+    await primary.run(['branch', '-D', 'topic']);
+    expect(await controller.pullSource({ kind: 'primary' })).toMatchObject({ changed: true, removed: ['topic'] });
+    expect(controller.currentView()?.session.source.defaultBranch).toBe('main');
+    await primary.run(['tag', 'v2']);
+    expect(await controller.pullSource({ kind: 'primary' })).toMatchObject({ changed: true, tagsChanged: 1 });
+    await primary.run(['branch', '-m', 'main', 'trunk']);
+    expect(await controller.pullSource({ kind: 'primary' })).toMatchObject({ added: ['trunk'], removed: ['main'] });
+    expect(controller.currentView()?.session.source.defaultBranch).toBeNull();
   });
 
   it('取り込みに失敗した場合はミラーとセッションを変えず、開いていた履歴ビューを使える', async () => {

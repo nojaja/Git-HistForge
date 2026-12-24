@@ -73,4 +73,63 @@ describe('連続2コミット統合の制約（docs/domain.md 3.2）', () => {
     expect(result.errors).toEqual([]);
     expect(result.warnings).toEqual([{ commit: 'A', code: 'REFS_WILL_MOVE', refs: ['refs/tags/v1.0'], movesTo: 'B' }]);
   });
+
+  it('統合先が対象 DAG 外なら統合できない', () => {
+    const result = validateSquashes([squash('B', 'Z')], { commits, included }, noRefs);
+    expect(result.errors).toEqual([
+      { commit: 'B', code: 'COMMIT_NOT_IN_DAG', message: '対象ブランチに含まれないコミットは統合できません' },
+    ]);
+  });
+
+  it('各エラーは利用者向けのメッセージを持つ', () => {
+    const result = validateSquashes(
+      [squash('D', 'C'), squash('C', 'A'), squash('E', 'C'), squash('B', 'A'), squash('B', 'A')],
+      { commits, included },
+      noRefs,
+    );
+    expect(result.errors.map(({ code, message }) => [code, message])).toEqual([
+      ['MERGE_COMMIT', 'マージコミットは統合できません'],
+      ['NOT_DIRECT_PARENT', '統合先は統合するコミットの唯一の親である必要があります'],
+      ['PARENT_HAS_OTHER_CHILDREN', '統合先から別のブランチが分岐しているため統合できません'],
+      ['DUPLICATE_SQUASH', '同じコミットが重複して指定されています'],
+    ]);
+  });
+
+  it('連鎖統合では最終コミット以外の参照だけを、参照を持つコミットについて警告する', () => {
+    const chain = buildDag([
+      ['A', [], 1],
+      ['B', ['A'], 2],
+      ['C', ['B'], 3],
+      ['D', ['C'], 4],
+    ]);
+    const refs = new Map<string, string[]>([
+      ['A', []],
+      ['B', ['refs/heads/b']],
+      ['C', ['refs/heads/main']],
+    ]);
+    const result = validateSquashes(
+      [squash('C', 'B'), squash('B', 'A')],
+      { commits: chain, included: collectReachable(chain, ['D']) },
+      refs,
+    );
+    expect(result.warnings).toEqual([{ commit: 'B', code: 'REFS_WILL_MOVE', refs: ['refs/heads/b'], movesTo: 'C' }]);
+  });
+
+  it('独立した統合グループは起点の順に並ぶ', () => {
+    const two = buildDag([
+      ['P', [], 1],
+      ['Q', ['P'], 2],
+      ['A', [], 3],
+      ['B', ['A'], 4],
+    ]);
+    const result = validateSquashes(
+      [squash('Q', 'P'), squash('B', 'A')],
+      { commits: two, included: collectReachable(two, ['Q', 'B']) },
+      noRefs,
+    );
+    expect(result.groups).toEqual([
+      { members: ['A', 'B'], final: 'B' },
+      { members: ['P', 'Q'], final: 'Q' },
+    ]);
+  });
 });

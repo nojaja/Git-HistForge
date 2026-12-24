@@ -46,6 +46,10 @@ export default defineConfig({
           exclude: ['docs/**', 'node_modules/**', 'out/**', 'release/**'],
           testTimeout: 30_000,
           hookTimeout: 30_000,
+          // git・PowerShell・node を多数起動するため、全コアで同時に流すと CPU の奪い合いで制限時間を超える
+          // unit・renderer と並列数を分けるため、それらの後のグループで実行する
+          maxWorkers: '25%',
+          sequence: { groupOrder: 1 },
         },
       },
     ],

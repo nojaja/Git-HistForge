@@ -10,21 +10,30 @@ import { createTempDir } from '../../../helpers/temp-dir';
 
 const PORT = 47390;
 
-/** 待ち受けの呼び出しを記録する偽のホスト。 */
+/**
+ * 少し待つ（呼び出し側が完了を待たずに進むと、記録が欠けて検出できるようにする）。
+ * @returns 完了
+ */
+const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 5));
+
+/** 待ち受けの呼び出しを、完了した時点で記録する偽のホスト。 */
 class FakeHost {
   readonly calls: string[] = [];
   failure: Error | null = null;
 
   async start(port: number, token: string): Promise<void> {
+    await tick();
     this.calls.push(`start:${port}:${token.length}`);
     if (this.failure) throw this.failure;
   }
 
   async stop(): Promise<void> {
+    await tick();
     this.calls.push('stop');
   }
 
   async replaceToken(token: string): Promise<void> {
+    await tick();
     this.calls.push(`replace:${token}`);
   }
 }
@@ -94,8 +103,27 @@ describe('McpManager', () => {
   });
 
   it.each([80, 70000, 1.5])('範囲外のポート %s は INVALID_ARGUMENT', async (port) => {
-    await expect(manager.update({ enabled: true, port })).rejects.toBeInstanceOf(McpToolError);
+    const failure = await manager.update({ enabled: true, port }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(McpToolError);
+    expect(failure).toMatchObject({
+      code: 'INVALID_ARGUMENT',
+      message: 'ポートは 1024〜65535 の整数で指定してください',
+    });
     expect(host.calls).toEqual([]);
+  });
+
+  it('無効のまま保存してもトークンは作らない', async () => {
+    const saved = await manager.update({ enabled: false, port: PORT });
+    expect(saved).toEqual({ enabled: false, port: PORT, token: null });
+    expect(tokens).toBe(0);
+    expect(host.calls).toEqual(['stop']);
+  });
+
+  it('トークンなしで有効と保存されていれば、起動時にトークンを作って保存する', async () => {
+    await settings.write({ enabled: true, port: PORT, token: null });
+    await manager.init();
+    expect((await settings.read()).token).toHaveLength(43);
+    expect(host.calls).toEqual([`start:${PORT}:43`]);
   });
 
   it('無効にすると待ち受けを止める', async () => {

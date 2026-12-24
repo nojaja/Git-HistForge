@@ -238,6 +238,12 @@ describe('検証対象の判定', () => {
   it.each([
     ['影響以降: 書き換え', { ...config }, base, true],
     ['影響以降: ドロップは対象外', { ...config }, { ...base, outcome: 'dropped_empty' as const }, false],
+    [
+      'すべて: 次へ統合されるコミットは対象外',
+      { ...config, mode: 'all_commits' as const },
+      { ...base, outcome: 'squashed_into_next' as const },
+      false,
+    ],
     ['直接変更のみ: 波及は対象外', { ...config, mode: 'directly_modified_only' as const }, base, false],
     ['手動指定', { ...config, mode: 'manual_selection' as const, manualSelection: [base.origSha] }, base, true],
     ['タスクなし', createDefaultVerificationConfig(), base, false],
